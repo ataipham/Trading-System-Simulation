@@ -23,7 +23,8 @@ add_executable(untitled2 main.cpp
         Book.cpp)
 
 # 4. Create the Test Executable
-add_executable(order_tests test/test_order.cpp Book.cpp Order.cpp)
+add_executable(order_tests test/test_order.cpp Book.cpp Order.cpp
+        test/test_book.cpp)
 
 # 5. Link GTest to the Test Executable
 target_link_libraries(order_tests gtest_main)

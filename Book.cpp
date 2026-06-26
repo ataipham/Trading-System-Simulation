@@ -2,18 +2,12 @@
 // Created by ataip on 6/24/2026.
 //
 #include "Book.h"
-#include <atomic>
 #include <iostream>
 #include <algorithm>
 
 #define LOWEST_ASK 0
 #define HIGHEST_BID 1
 using namespace std;
-
-namespace
-{
-    atomic<int> nextOrderId{1};
-}
 
 bool Book::executeOrder(const OrderType &type, const double &price, int& quantity) {
     if (type == OrderType::Buy) {
@@ -107,10 +101,9 @@ void Book::makeNewOrder(const Order& newOrder, const OrderType& type, const doub
 
 void Book::placeOrder(OrderType& type, const double& price, int& quantity)
 {
-    const int orderId = nextOrderId.fetch_add(1, memory_order_relaxed);
 
     if (executeOrder(type, price, quantity) == false) {
-        const Order newOrder(type, orderId, price, quantity);
+        const Order newOrder(type, price, quantity);
         makeNewOrder(newOrder, type, price);
     }
 }
