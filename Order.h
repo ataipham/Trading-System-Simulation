@@ -27,6 +27,12 @@ inline uint64_t timestamp_ms() {
     ).count();
 }
 
+inline void validate_order(const OrderType type, const int id, const double price, const int quantity) {
+    if (price <= 0.0 || quantity < 0 || id < 0 || type != OrderType::Buy && type != OrderType::Sell) {
+        throw std::invalid_argument("Invalid order");
+    }
+}
+
 class Order {
 private:
     int id;
@@ -37,7 +43,9 @@ private:
 public:
     Order(const OrderType type, const int id, const double price, const int quantity) :
         type(type),
-        id(id), price(price), quantity(quantity), timestamp(timestamp_ms() % TIME_PRECISION) {}
+        id(id), price(price), quantity(quantity), timestamp(timestamp_ms() % TIME_PRECISION) {
+        validate_order(type, id, price, quantity);
+    }
 
     [[nodiscard]] int get_id() const;
     [[nodiscard]] double get_price() const;
