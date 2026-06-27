@@ -108,6 +108,19 @@ void Book::placeOrder(OrderType& type, const double& price, int& quantity)
     }
 }
 
+void Book::placeOrder(Order &order) {
+    OrderType type = order.get_type();
+    double price = order.get_price();
+    int quantity = order.get_quantity();
+
+    if (executeOrder(type, price, quantity) == false) {
+        // executeOrder modifies the local 'quantity' integer.
+        // We MUST update the actual Order object with this new remaining quantity!
+        order.set_quantity(quantity);
+        makeNewOrder(order, type, price);
+    }
+}
+
 void Book::displayOrderAtPrice(double price)
 {
     bool found = false;

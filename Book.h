@@ -31,7 +31,7 @@ public:
     ~Book() = default;
 
     void placeOrder(OrderType &type, const double &price, int &quantity);
-
+    void placeOrder(Order& order);
     void displayOrderAtPrice(double price);
 };
 
