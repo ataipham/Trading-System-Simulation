@@ -113,12 +113,31 @@ void Book::placeOrder(Order &order) {
     double price = order.get_price();
     int quantity = order.get_quantity();
 
-    if (executeOrder(type, price, quantity) == false) {
-        // executeOrder modifies the local 'quantity' integer.
-        // We MUST update the actual Order object with this new remaining quantity!
-        order.set_quantity(quantity);
+    bool fullyFilled = executeOrder(type, price, quantity);
+    // We must ALWAYS update the order's quantity, even if it was fully filled (to set it to 0)
+    order.set_quantity(quantity);
+
+    if (!fullyFilled) {
         makeNewOrder(order, type, price);
     }
+}
+
+queue<Order> Book::getRestingOrderAtPrice(OrderType type, const double &price) const {
+    if (type == OrderType::Buy) {
+        auto it = lower_bound(bids.begin(), bids.end(), price,
+            [](const PriceLevel& level, double p) {return level.price > p;});
+        if (it != bids.end() && it->price == price) {
+            return it->orders;
+        }
+    } else {
+        auto it = lower_bound(asks.begin(), asks.end(), price,
+            [](const PriceLevel& level, double p) {return level.price < p;});
+        if (it != asks.end() && it->price == price) {
+            return it->orders;
+        }
+    }
+
+    return {};
 }
 
 void Book::displayOrderAtPrice(double price)
