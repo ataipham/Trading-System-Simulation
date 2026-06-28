@@ -204,3 +204,110 @@ TEST_F(BookTest, AskSweepsBids) {
     EXPECT_EQ(restingBids.front().get_quantity(), 9);
     EXPECT_EQ(restingBids.front().get_id(), orderA.get_id());
 }
+
+TEST_F(BookTest, PlaceOrderEmptyBook) {
+    Order orderBuy(OrderType::Buy, 99.05, 10);
+    book.placeOrder(orderBuy);
+    
+    // Quantity should remain 10 (no fills)
+    EXPECT_EQ(orderBuy.get_quantity(), 10);
+    
+    // Order should be resting in the book at 99.05
+    queue<Order> restingBids = book.getRestingOrdersAtPrice(OrderType::Buy, 99.05);
+    EXPECT_EQ(restingBids.size(), 1);
+    EXPECT_EQ(restingBids.front().get_quantity(), 10);
+    EXPECT_EQ(restingBids.front().get_id(), orderBuy.get_id());
+    
+    // Sell side should be empty
+    EXPECT_EQ(book.getRestingOrdersAtPrice(OrderType::Sell, 99.05).size(), 0);
+}
+
+TEST_F(BookTest, AskPartialFillsSamePrice) {
+    Order orderA(OrderType::Buy, 99.05, 10);
+    book.placeOrder(orderA); // bid with 99.05
+
+    Order orderB(OrderType::Buy, 99.05, 10);
+    book.placeOrder(orderB); // bid with 99.05 but after orderA
+
+    Order orderC(OrderType::Sell, 99.05, 12);
+    book.placeOrder(orderC); // sell to A
+
+    queue<Order> restingAsks = book.getRestingOrdersAtPrice(OrderType::Sell, 99.05);
+    queue<Order> restingBids = book.getRestingOrdersAtPrice(OrderType::Buy, 99.05);
+    EXPECT_TRUE(restingAsks.empty());
+    EXPECT_EQ(restingBids.size(), 1);
+    EXPECT_EQ(restingBids.front().get_quantity(), 8);
+    EXPECT_EQ(restingBids.front().get_id(), orderB.get_id());
+}
+
+TEST_F(BookTest, AskFullFillsSamePrice) {
+    Order orderA(OrderType::Buy, 99.05, 10);
+    book.placeOrder(orderA); // bid with 99.05
+
+    Order orderB(OrderType::Buy, 99.05, 12);
+    book.placeOrder(orderB); // bid with 99.05
+
+    EXPECT_EQ(book.getRestingOrdersAtPrice(OrderType::Buy, 99.05).size(), 2);
+    queue<Order> restingBids = book.getRestingOrdersAtPrice(OrderType::Buy, 99.05);
+    Order bestBid = restingBids.front();
+    EXPECT_EQ(bestBid.get_quantity(), 10);
+    EXPECT_EQ(bestBid.get_id(), orderA.get_id());
+
+    Order orderC(OrderType::Sell, 99.05, 11);
+    book.placeOrder(orderC); // sell to A and partially to B
+
+    restingBids = book.getRestingOrdersAtPrice(OrderType::Buy, 99.05);
+    EXPECT_EQ(restingBids.size(), 1);
+    bestBid = restingBids.front();
+    EXPECT_EQ(bestBid.get_quantity(), 11);
+    EXPECT_EQ(bestBid.get_id(), orderB.get_id());
+
+    EXPECT_EQ(book.getRestingOrdersAtPrice(OrderType::Sell, 99.05).size(), 0);
+}
+
+TEST_F(BookTest, BidSweepsAsks) {
+    Order orderA(OrderType::Sell, 99.01, 10);
+    book.placeOrder(orderA); // ask at 99.01 - best ask
+
+    Order orderB(OrderType::Sell, 99.05, 10);
+    book.placeOrder(orderB); // ask at 99.05
+
+    Order orderC(OrderType::Buy, 100.00, 25);
+    book.placeOrder(orderC); // aggressive bid sweeps the book
+
+    // Best ask (99.01) should be fully filled
+    EXPECT_EQ(book.getRestingOrdersAtPrice(OrderType::Sell, 99.01).size(), 0);
+
+    // Second best ask (99.05) should be fully filled
+    EXPECT_EQ(book.getRestingOrdersAtPrice(OrderType::Sell, 99.05).size(), 0);
+
+    // Remaining Buy quantity (25 - 10 - 10 = 5) should rest on the book at 100.00
+    EXPECT_EQ(orderC.get_quantity(), 5);
+    queue<Order> restingBids = book.getRestingOrdersAtPrice(OrderType::Buy, 100.00);
+    EXPECT_EQ(restingBids.size(), 1);
+    EXPECT_EQ(restingBids.front().get_quantity(), 5);
+    EXPECT_EQ(restingBids.front().get_id(), orderC.get_id());
+}
+
+TEST_F(BookTest, GetRestingOrdersNonExistentPrice) {
+    queue<Order> bids = book.getRestingOrdersAtPrice(OrderType::Buy, 123.45);
+    EXPECT_TRUE(bids.empty());
+    
+    queue<Order> asks = book.getRestingOrdersAtPrice(OrderType::Sell, 123.45);
+    EXPECT_TRUE(asks.empty());
+}
+
+TEST_F(BookTest, DisplayOrderAtPrice) {
+    Order orderBuy(OrderType::Buy, 99.05, 10);
+    book.placeOrder(orderBuy);
+
+    testing::internal::CaptureStdout();
+    book.displayOrderAtPrice(99.05);
+    std::string output = testing::internal::GetCapturedStdout();
+    EXPECT_NE(output.find("Bids at 99.05"), std::string::npos);
+    
+    testing::internal::CaptureStdout();
+    book.displayOrderAtPrice(100.00);
+    output = testing::internal::GetCapturedStdout();
+    EXPECT_NE(output.find("No orders found at price 100"), std::string::npos);
+}
