@@ -24,5 +24,8 @@ OrderType Order::get_type() const {
 }
 
 void Order::set_quantity(int quantity) {
-    this->quantity = quantity;
+    if (quantity < 0)
+        this->quantity = 0;
+    else
+        this->quantity = quantity;
 }

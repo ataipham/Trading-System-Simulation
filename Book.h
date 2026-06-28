@@ -34,7 +34,7 @@ public:
     void placeOrder(Order& order);
     void displayOrderAtPrice(double price);
 
-    queue<Order> getRestingOrderAtPrice(OrderType type, const double& price) const;
+    queue<Order> getRestingOrdersAtPrice(OrderType type, const double& price) const;
 };
 
 

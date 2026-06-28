@@ -5,8 +5,6 @@
 #include <iostream>
 #include <algorithm>
 
-#define LOWEST_ASK 0
-#define HIGHEST_BID 1
 using namespace std;
 
 bool Book::executeOrder(const OrderType &type, const double &price, int& quantity) {
@@ -122,7 +120,7 @@ void Book::placeOrder(Order &order) {
     }
 }
 
-queue<Order> Book::getRestingOrderAtPrice(OrderType type, const double &price) const {
+queue<Order> Book::getRestingOrdersAtPrice(OrderType type, const double &price) const {
     if (type == OrderType::Buy) {
         auto it = lower_bound(bids.begin(), bids.end(), price,
             [](const PriceLevel& level, double p) {return level.price > p;});
