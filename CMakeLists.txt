@@ -17,13 +17,13 @@ FetchContent_MakeAvailable(googletest)
 
 # 3. Your Main Executable
 add_executable(untitled2 main.cpp
-        Book.h
-        Order.h
-        Order.cpp
-        Book.cpp)
+        src/Book.h
+        src/Order.h
+        src/Order.cpp
+        src/Book.cpp)
 
 # 4. Create the Test Executable
-add_executable(order_tests test/test_order.cpp Book.cpp Order.cpp
+add_executable(order_tests test/test_order.cpp src/Book.cpp src/Order.cpp
         test/test_book.cpp)
 
 # 5. Link GTest to the Test Executable
