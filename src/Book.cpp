@@ -2,18 +2,10 @@
 // Created by ataip on 6/24/2026.
 //
 #include "Book.h"
-#include <atomic>
 #include <iostream>
 #include <algorithm>
 
-#define LOWEST_ASK 0
-#define HIGHEST_BID 1
 using namespace std;
-
-namespace
-{
-    atomic<int> nextOrderId{1};
-}
 
 bool Book::executeOrder(const OrderType &type, const double &price, int& quantity) {
     if (type == OrderType::Buy) {
@@ -107,12 +99,43 @@ void Book::makeNewOrder(const Order& newOrder, const OrderType& type, const doub
 
 void Book::placeOrder(OrderType& type, const double& price, int& quantity)
 {
-    const int orderId = nextOrderId.fetch_add(1, memory_order_relaxed);
 
     if (executeOrder(type, price, quantity) == false) {
-        const Order newOrder(type, orderId, price, quantity);
+        const Order newOrder(type, price, quantity);
         makeNewOrder(newOrder, type, price);
     }
+}
+
+void Book::placeOrder(Order &order) {
+    OrderType type = order.get_type();
+    double price = order.get_price();
+    int quantity = order.get_quantity();
+
+    bool fullyFilled = executeOrder(type, price, quantity);
+    // We must ALWAYS update the order's quantity, even if it was fully filled (to set it to 0)
+    order.set_quantity(quantity);
+
+    if (!fullyFilled) {
+        makeNewOrder(order, type, price);
+    }
+}
+
+queue<Order> Book::getRestingOrdersAtPrice(OrderType type, const double &price) const {
+    if (type == OrderType::Buy) {
+        auto it = lower_bound(bids.begin(), bids.end(), price,
+            [](const PriceLevel& level, double p) {return level.price > p;});
+        if (it != bids.end() && it->price == price) {
+            return it->orders;
+        }
+    } else {
+        auto it = lower_bound(asks.begin(), asks.end(), price,
+            [](const PriceLevel& level, double p) {return level.price < p;});
+        if (it != asks.end() && it->price == price) {
+            return it->orders;
+        }
+    }
+
+    return {};
 }
 
 void Book::displayOrderAtPrice(double price)

@@ -12,10 +12,17 @@
 #include <unordered_map>
 #include <cstdint>
 #include <iostream>
+#include <atomic>
 
 #define TIME_PRECISION 10000000
 
 using namespace std;
+
+namespace
+{
+    atomic<int> nextOrderId{1};
+}
+
 enum class OrderType {
     Buy = 0,
     Sell = 1,
@@ -41,9 +48,12 @@ private:
     OrderType type;
     uint64_t timestamp;
 public:
-    Order(const OrderType type, const int id, const double price, const int quantity) :
+    Order(const OrderType type, const double price, const int quantity) :
         type(type),
-        id(id), price(price), quantity(quantity), timestamp(timestamp_ms() % TIME_PRECISION) {
+        id(nextOrderId.fetch_add(1, memory_order_relaxed)),
+        price(price),
+        quantity(quantity),
+        timestamp(timestamp_ms() % TIME_PRECISION) {
         validate_order(type, id, price, quantity);
     }
 

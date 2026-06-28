@@ -15,7 +15,7 @@ using namespace std;
 #define BOOK_DEPTH 10000
 
 struct PriceLevel {
-    double price;
+    double price{};
     queue<Order> orders;
 };
 
@@ -23,17 +23,18 @@ class Book {
 private:
     vector<PriceLevel> bids;
     vector<PriceLevel> asks;
+    void makeNewOrder(const Order& newOrder, const OrderType& type, const double& price);
+    bool executeOrder(const OrderType& type, const double& price, int& quantity);
+
 public:
     Book () = default;
     ~Book() = default;
 
-    void makeNewOrder(const Order& newOrder, const OrderType& type, const double& price);
-
-    bool executeOrder(const OrderType& type, const double& price, int& quantity);
-
     void placeOrder(OrderType &type, const double &price, int &quantity);
+    void placeOrder(Order& order);
+    void displayOrderAtPrice(double price);
 
-    void displayOrderAtPrice(double price) ;
+    queue<Order> getRestingOrdersAtPrice(OrderType type, const double& price) const;
 };
 
 

@@ -1,11 +1,14 @@
 #include <iostream>
 #include <thread>
-#include "Book.h"
+#include "src/Book.h"
 
 int main() {
     Book book;
-    book.placeOrder(OrderType::Buy, 99.05, 100);
-    book.placeOrder(OrderType::Buy, 99.05, 200);
+    int q1 = 100;
+    OrderType orderType = OrderType::Buy;
+    book.placeOrder(orderType, 99.05, q1);
+    int q2 = 200;
+    book.placeOrder(orderType, 99.05, q2);
     book.displayOrderAtPrice(99.05);
 
 }
