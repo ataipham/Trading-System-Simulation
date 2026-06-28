@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "../Order.h"
+#include "../src/Order.h"
 
 class OrderTest : public ::testing::Test {
 protected:

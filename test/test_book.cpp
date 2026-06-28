@@ -2,7 +2,7 @@
 // Created by ataip on 6/26/2026.
 //
 #include <gtest/gtest.h>
-#include "../Book.h"
+#include "../src/Book.h"
 
 class BookTest : public ::testing::Test {
 protected:
