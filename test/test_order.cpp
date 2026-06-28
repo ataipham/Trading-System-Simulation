@@ -47,4 +47,38 @@ TEST_F(OrderTest, TestInvalidQuantity) {
     );
 }
 
+TEST_F(OrderTest, TestInitializationSellOrder) {
+    Order sellOrder(OrderType::Sell, 50.0, 200);
+    EXPECT_DOUBLE_EQ(sellOrder.get_price(), 50.0);
+    EXPECT_EQ(sellOrder.get_quantity(), 200);
+    EXPECT_EQ(sellOrder.get_type(), OrderType::Sell);
+}
+
+TEST_F(OrderTest, TestZeroQuantityInitialization) {
+    EXPECT_NO_THROW(Order(OrderType::Buy, 150.5, 0));
+}
+
+TEST_F(OrderTest, TestSetQuantityZero) {
+    order.set_quantity(0);
+    EXPECT_EQ(order.get_quantity(), 0);
+}
+
+TEST_F(OrderTest, TestSetQuantityNegative) {
+    order.set_quantity(-10);
+    EXPECT_EQ(order.get_quantity(), 0);
+}
+
+TEST_F(OrderTest, TestZeroPriceThrows) {
+    EXPECT_THROW(
+        Order(OrderType::Buy, 0.0, 100),
+        std::invalid_argument
+    );
+}
+
+TEST_F(OrderTest, TestInvalidOrderTypeThrows) {
+    EXPECT_THROW(
+        Order(static_cast<OrderType>(99), 10.0, 100),
+        std::invalid_argument
+    );
+}
 
