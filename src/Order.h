@@ -13,8 +13,11 @@
 #include <cstdint>
 #include <iostream>
 #include <atomic>
+#include <memory>
+#include <queue>
+#include <algorithm>
 
-#define TIME_PRECISION 10000000
+#define TIME_PRECISION 10'000'000ULL
 
 using namespace std;
 
