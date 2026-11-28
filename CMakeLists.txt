@@ -28,3 +28,25 @@ target_link_libraries(order_tests PRIVATE matching_engine GTest::gtest_main)
 enable_testing()
 include(GoogleTest)
 gtest_discover_tests(order_tests)
+
+option(TRADING_LAB_BUILD_SERVER "Build the Drogon HTTP server" OFF)
+if(TRADING_LAB_BUILD_SERVER)
+    find_package(Drogon 1.9 CONFIG QUIET)
+    if(NOT Drogon_FOUND)
+        set(BUILD_CTL OFF)
+        set(BUILD_EXAMPLES OFF)
+        set(BUILD_ORM OFF)
+        set(BUILD_BROTLI OFF)
+        set(BUILD_YAML_CONFIG OFF)
+        FetchContent_Declare(drogon
+            GIT_REPOSITORY https://github.com/drogonframework/drogon.git
+            GIT_TAG v1.9.14
+            GIT_SHALLOW TRUE
+            EXCLUDE_FROM_ALL
+        )
+        FetchContent_MakeAvailable(drogon)
+    endif()
+
+    add_executable(trading_lab_server server/main.cpp)
+    target_link_libraries(trading_lab_server PRIVATE matching_engine Drogon::Drogon)
+endif()
