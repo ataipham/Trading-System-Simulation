@@ -122,6 +122,15 @@ std::queue<Order> Book::getRestingOrdersAtTicks(OrderType type, PriceTicks price
     return std::queue<Order>(std::deque<Order>(level->orders.begin(), level->orders.end()));
 }
 
+std::vector<Order> Book::getRestingOrders(OrderType type) const {
+    const auto& levels = type == OrderType::Buy ? bids : asks;
+    std::vector<Order> orders;
+    for (const auto& level : levels) {
+        orders.insert(orders.end(), level.orders.begin(), level.orders.end());
+    }
+    return orders;
+}
+
 void Book::displayOrderAtPrice(double price) const {
     bool found = false;
     for (const auto type : {OrderType::Buy, OrderType::Sell}) {

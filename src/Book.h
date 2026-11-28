@@ -51,6 +51,7 @@ public:
 
     [[nodiscard]] std::queue<Order> getRestingOrdersAtPrice(OrderType type, double price) const;
     [[nodiscard]] std::queue<Order> getRestingOrdersAtTicks(OrderType type, PriceTicks price) const;
+    [[nodiscard]] std::vector<Order> getRestingOrders(OrderType type) const;
 
 private:
     struct PriceLevel {
