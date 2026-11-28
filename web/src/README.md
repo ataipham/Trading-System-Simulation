@@ -1,0 +1,54 @@
+# Trading Lab browser interface
+
+The React page lets a visitor submit simulated NVDA limit orders, inspect fills, and reset their session. It renders the server's snapshots and receipts. The C++ book decides which orders match and at what price. [HTTP API](../../server/README.md) · [Matching rules](../../src/README.md)
+
+## Files and entry point
+
+| File | Responsibility |
+| --- | --- |
+| `main.tsx` | Mounts `TradingLab` in the root element. Owns page state, form actions, formatting, and the visible panels. |
+| `api.ts` | Defines the frontend's TypeScript types for API responses and sends HTTP requests with `fetch`. |
+| `style.css` | Provides the theme, component styles, focus states, and responsive layout. |
+
+`web/index.html` provides the root element. The production build bundles the frontend into `web/dist` for the C++ server to serve. In development, Vite serves the React app and forwards relative `/api` requests to the C++ server on port 8080. Keeping the requests relative lets the browser carry the session cookie in either mode. [HTML entry point](../index.html) · [Vite configuration](../vite.config.ts) · [Run instructions](../../README.md)
+
+## API client and types
+
+| Item | Use in the frontend |
+| --- | --- |
+| `Side` | Restricts the selection to `buy` or `sell`. |
+| `Fill` | Holds both order IDs, price in cents, matched shares and event sequence. |
+| `PriceLevel` | Holds a price in cents and the total shares at that level. |
+| `OpenOrder` | Adds the individual order ID and side to the price and quantity fields. |
+| `Snapshot` | Holds the symbol, bids, asks, open orders and recent fills. |
+| `OrderReceipt` | Holds the request and order IDs, status, quantity totals, event bounds and fills for one submission. |
+| `ApiError` | Adds the HTTP status to an error so the UI can distinguish a rejected order from an uncertain outcome. |
+
+`request<T>()` calls `fetch`, reads error messages on unsuccessful responses and parses successful response bodies as JSON. The generic `T` tells TypeScript how callers expect to use the parsed value. Server-side validation protects incoming requests. [API client](api.ts)
+
+| Client function | Request and use |
+| --- | --- |
+| `startSession()` | Sends `POST /api/session` on page load and when reconnecting. It opens or resumes the browser's simulation. |
+| `readBook()` | Sends `GET /api/book` after a successful submission to refresh all tables. |
+| `placeOrder(side, priceTicks, quantity)` | Sends `POST /api/orders` with integer cents, the order fields and a UUID made with `crypto.randomUUID()`. |
+| `resetSession()` | Sends `POST /api/session/reset` and uses the fresh snapshot returned by that request. |
+
+## Page state and actions
+
+`TradingLab` stores the latest server snapshot separately from local display state. Its form starts at **Buy, $100.00, 25 shares**. The latest receipt, selected fill, form fields and error message belong to the React page. Refreshing reloads those local values, then retrieves the book and tape from the server using the session cookie. `pending` marks a submission or reset in progress, so the page disables both actions during either request. [Page component](main.tsx)
+
+1. **Connect.** `useEffect()` calls `connect()` on mount. A successful session request updates the snapshot and sets the status to Connected. A failure shows Disconnected and a Reconnect button.
+2. **Submit.** `submit()` prevents the browser's default form navigation, validates a positive whole number of shares, and calls `parsePrice()` to turn the typed decimal price into integer cents. It saves the server's receipt and then refreshes the book with `readBook()`. An HTTP 400 response shows the server's validation message. A connection error distinguishes a confirmed submission whose refresh failed from a submission whose outcome is unknown.
+3. **Reset.** The top-bar button calls `reset()`. A successful response replaces the snapshot and restores the form defaults. The receipt and fill selection are cleared when the request ends. On failure the page offers Reconnect to fetch the current book before continuing.
+
+The connection label reflects the latest handshake or request outcome. The page loads fresh data on connect, submit and reset. [Action handlers](main.tsx)
+
+## Formatting and visible panels
+
+- **Prices.** `parsePrice()` accepts digits with up to two decimal places and uses `BigInt` arithmetic to combine dollars and cents. For example, `"99.05"` becomes `9905`. It returns a number once the result fits JavaScript's safe integer range. `dollars()` formats integer cents as currency, and `Intl.NumberFormat` adds grouping separators to dollar and share counts.
+- **Quotes and depth.** The header uses the first bid and ask from the sorted snapshot and subtracts the bid from the ask to show the spread when both sides have a price. The `Depth` component renders one row per price level. A row's background width reflects its quantity relative to the largest level on either side.
+- **Order receipt.** `Receipt` displays the order ID, status, filled shares and open shares. When fills exist, it weights each price by shares traded, then rounds the average to the nearest cent.
+- **Trade tape.** `TradeTape` renders a reversed copy of the chronological fill list so the latest fill appears first. A fill button toggles the selected event and shows the incoming and resting order IDs.
+- **Open orders.** The table renders the visitor's resting orders from `snapshot.openOrders`, showing ID, side, limit price and remaining shares. [Rendering and formatting](main.tsx)
+
+`style.css` defines shared colors and numeric table styles, then styles the top bar, market summary, depth rows, ticket, receipt and fill details. The buy and sell controls use native radio inputs with CSS styling. Keyboard focus, error alerts and receipt updates have explicit styling or accessibility attributes. At 800 pixels the ticket stacks beneath the book. At 560 pixels the activity panels stack and the top bar can wrap. [Stylesheet](style.css)

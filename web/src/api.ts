@@ -18,6 +18,7 @@ export interface OpenOrder extends PriceLevel {
   side: Side
 }
 
+/** Current book and activity for the browser's session. */
 export interface Snapshot {
   symbol: 'NVDA'
   bids: PriceLevel[]
@@ -26,6 +27,7 @@ export interface Snapshot {
   recentFills: Fill[]
 }
 
+/** Result of a single submission, including its fills in execution order. */
 export interface OrderReceipt {
   requestId: string
   orderId: number
@@ -44,6 +46,7 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  // Relative paths let fetch carry the session cookie on same-origin requests.
   const response = await fetch(path, options)
   if (!response.ok) {
     const body = await response.json().catch(() => null)

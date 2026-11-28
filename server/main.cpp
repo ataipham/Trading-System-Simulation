@@ -24,6 +24,7 @@ constexpr char sessionKey[] = "nvdaSimulation";
 constexpr std::size_t tapeLimit = 50;
 constexpr PriceTicks maxSafeJsonInteger = 9'007'199'254'740'991;
 
+// Drogon stores one simulation for each active session.
 struct Simulation {
     Book book;
     const sweep_demo::Sellers seedSellers = sweep_demo::seed(book);
@@ -81,6 +82,7 @@ Json::Value receiptJson(const ExecutionReceipt& receipt, const std::string& requ
 Json::Value depthJson(const std::vector<Order>& orders, const Simulation& simulation,
                       const char* side, Json::Value& openOrders) {
     Json::Value depth(Json::arrayValue);
+    // The book returns orders sorted by price, so equal prices are adjacent.
     for (const auto& order : orders) {
         const auto ticks = Json::Int64(order.get_price_ticks());
         if (depth.empty() || depth[depth.size() - 1]["priceTicks"].asInt64() != ticks) {
@@ -92,6 +94,7 @@ Json::Value depthJson(const std::vector<Order>& orders, const Simulation& simula
         auto& level = depth[depth.size() - 1];
         level["quantity"] = level["quantity"].asInt64() + order.get_quantity();
 
+        // Seeded orders contribute to depth. Open orders lists the visitor's orders.
         const auto id = order.get_id();
         if (id != simulation.seedSellers.first && id != simulation.seedSellers.second) {
             Json::Value item(Json::objectValue);
@@ -139,6 +142,7 @@ void resetSession(const HttpRequestPtr& request, Reply&& reply) {
         return;
     }
 
+    // Prepare the new snapshot before replacing the session's current book.
     auto fresh = std::make_shared<Simulation>();
     auto response = jsonResponse(snapshotJson(*fresh));
     request->session()->modify<std::shared_ptr<Simulation>>(sessionKey, [&fresh](auto& current) {
@@ -156,6 +160,7 @@ void readBook(const HttpRequestPtr& request, Reply&& reply) {
 }
 
 bool isInteger(const Json::Value& value) {
+    // Check the parsed type before converting the number to C++.
     return value.type() == Json::intValue || value.type() == Json::uintValue;
 }
 

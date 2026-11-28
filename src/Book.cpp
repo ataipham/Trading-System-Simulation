@@ -6,6 +6,7 @@
 #include <stdexcept>
 
 namespace {
+// The result is either the requested level or its sorted insertion position.
 auto findPriceLevel(auto& levels, PriceTicks price, bool descending) {
     return std::lower_bound(levels.begin(), levels.end(), price,
         [descending](const auto& level, PriceTicks target) {
@@ -75,6 +76,7 @@ ExecutionReceipt Book::placeOrder(Order& order) {
         receipt.status = OrderStatus::Filled;
     }
 
+    // Apply the recorded fills in the same order as the first pass.
     auto level = opposite.begin();
     for (const auto& fill : receipt.fills) {
         auto& resting = level->orders.front();
@@ -87,6 +89,7 @@ ExecutionReceipt Book::placeOrder(Order& order) {
             resting.set_quantity(resting.get_quantity() - fill.quantity);
         }
     }
+    // The end of this range is the first surviving level, or opposite.end().
     opposite.erase(opposite.begin(), level);
 
     order = accepted;

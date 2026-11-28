@@ -16,6 +16,7 @@ enum class OrderStatus {
     Filled,
 };
 
+/// One match at the resting order's price.
 struct Fill {
     OrderId incomingOrderId;
     OrderId restingOrderId;
@@ -26,6 +27,7 @@ struct Fill {
     bool operator==(const Fill&) const = default;
 };
 
+/// The result of one submission, with fills in execution order.
 struct ExecutionReceipt {
     OrderId orderId;
     OrderStatus status;
@@ -40,17 +42,21 @@ struct ExecutionReceipt {
 
 class Book {
 public:
+    /// Submits a limit order with a positive tick price and share count.
     [[nodiscard]] ExecutionReceipt submitLimitOrder(OrderType type, PriceTicks price, int quantity);
     // Prevent a dollar price such as 99.05 from being truncated to 99 ticks.
     ExecutionReceipt submitLimitOrder(OrderType, std::floating_point auto, int) = delete;
 
-    // Dollar-based adapters preserve the caller's remaining quantity.
+    /// Takes dollars and writes the unfilled share count back to quantity.
     ExecutionReceipt placeOrder(OrderType type, double price, int& quantity);
+    /// Writes the book-assigned ID and unfilled share count back to order.
     ExecutionReceipt placeOrder(Order& order);
     void displayOrderAtPrice(double price) const;
 
+    // Exact-price queries return copies in arrival order.
     [[nodiscard]] std::queue<Order> getRestingOrdersAtPrice(OrderType type, double price) const;
     [[nodiscard]] std::queue<Order> getRestingOrdersAtTicks(OrderType type, PriceTicks price) const;
+    /// Returns copies from best to worst price, then in arrival order within each level.
     [[nodiscard]] std::vector<Order> getRestingOrders(OrderType type) const;
 
 private:
@@ -59,8 +65,8 @@ private:
         std::list<Order> orders;
     };
 
-    std::vector<PriceLevel> bids;
-    std::vector<PriceLevel> asks;
+    std::vector<PriceLevel> bids; // Highest price first.
+    std::vector<PriceLevel> asks; // Lowest price first.
     // Order IDs also encode arrival order. The event sequence includes acceptance,
     // each fill, and a resting event when an order has remaining shares.
     OrderId nextOrderId = 1;

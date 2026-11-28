@@ -17,6 +17,7 @@ function dollars(ticks: number) {
 function parsePrice(value: string) {
   const parts = /^(\d+)(?:\.(\d{0,2}))?$/.exec(value.trim())
   if (!parts) return null
+  // Convert the text to cents exactly before converting to a JSON number.
   const ticks = BigInt(parts[1]) * 100n + BigInt((parts[2] ?? '').padEnd(2, '0'))
   return ticks > 0n && ticks <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(ticks) : null
 }
@@ -105,6 +106,7 @@ function TradingLab() {
   const [receipt, setReceipt] = useState<OrderReceipt | null>(null)
   const [selectedFill, setSelectedFill] = useState<number | null>(null)
   const [error, setError] = useState('')
+  // Submit and reset both mutate the same session.
   const [pending, setPending] = useState<'order' | 'reset' | null>(null)
   const busy = pending !== null
 
@@ -136,6 +138,7 @@ function TradingLab() {
       setConnection('offline')
       setError('The reset could not be confirmed. Reconnect to check the current book.')
     } finally {
+      // A reset can reuse order IDs and event sequences in the fresh book.
       setReceipt(null)
       setSelectedFill(null)
       setPending(null)
@@ -163,6 +166,7 @@ function TradingLab() {
     let accepted = false
     try {
       setReceipt(await placeOrder(side, ticks, shares))
+      // A failed snapshot request can follow a successful order submission.
       accepted = true
       setSnapshot(await readBook())
     } catch (failure) {

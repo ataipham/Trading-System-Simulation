@@ -21,6 +21,7 @@ button:focus-visible, input:focus-visible, .option:focus-within {
   outline-offset: 3px;
 }
 
+/* Session controls and market summary */
 .topbar { border-bottom: 1px solid var(--line); background: #141a22; }
 .topbar-inner, main { width: min(100% - 3rem, 76rem); margin: 0 auto; }
 .topbar-inner { min-height: 4rem; display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
@@ -53,6 +54,7 @@ h2 { font-size: 1rem; font-weight: 720; }
 .buy-text { color: var(--buy); }
 .sell-text { color: var(--sell); }
 
+/* Panels and order book depth */
 .market-grid, .activity-grid { display: grid; gap: 1rem; align-items: start; }
 .market-grid { grid-template-columns: minmax(0, 2fr) minmax(20rem, 1fr); }
 .activity-grid { margin-top: 1rem; grid-template-columns: 1fr 1fr; }
@@ -75,6 +77,7 @@ td.empty { text-align: left; color: var(--muted); padding: .9rem 1.1rem; }
 .depth.buy tbody tr[style] { background-image: linear-gradient(90deg, #204037, #204037); }
 .depth.sell tbody tr[style] { background-image: linear-gradient(90deg, #402a32, #402a32); }
 
+/* Order ticket, feedback and receipt */
 .ticket form { padding: 1rem 1.1rem; }
 fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .side-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: .35rem; padding: .3rem; background: #10151d; border: 1px solid var(--line); border-radius: 7px; }
@@ -99,6 +102,7 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .receipt-amounts { margin-top: .48rem; color: var(--muted); }
 .receipt-amounts b { color: #edf1f7; }
 
+/* Fill selection and activity panels */
 .lower-panel { min-height: 8.5rem; }
 .fill-link { border: 0; padding: .12rem .32rem; margin-left: -.32rem; background: transparent; color: #badbff; text-decoration: underline; text-underline-offset: .2em; border-radius: 3px; }
 .fill-link:hover, tr.selected { background: #223145; }
