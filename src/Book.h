@@ -3,6 +3,7 @@
 
 #include "Order.h"
 
+#include <concepts>
 #include <list>
 #include <queue>
 #include <vector>
@@ -40,6 +41,8 @@ struct ExecutionReceipt {
 class Book {
 public:
     [[nodiscard]] ExecutionReceipt submitLimitOrder(OrderType type, PriceTicks price, int quantity);
+    // Prevent a dollar price such as 99.05 from being truncated to 99 ticks.
+    ExecutionReceipt submitLimitOrder(OrderType, std::floating_point auto, int) = delete;
 
     // Dollar-based adapters preserve the caller's remaining quantity.
     ExecutionReceipt placeOrder(OrderType type, double price, int& quantity);

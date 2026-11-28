@@ -8,6 +8,18 @@
 
 using std::queue;
 
+namespace {
+template<typename Price>
+concept CanSubmitTickPrice = requires(Book& book, Price price) {
+    book.submitLimitOrder(OrderType::Sell, price, 1);
+};
+
+static_assert(CanSubmitTickPrice<int> && CanSubmitTickPrice<PriceTicks>);
+static_assert(!CanSubmitTickPrice<float>);
+static_assert(!CanSubmitTickPrice<double>);
+static_assert(!CanSubmitTickPrice<long double>);
+}
+
 class BookTest : public ::testing::Test {
 protected:
     Book book;
