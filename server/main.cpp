@@ -1,3 +1,6 @@
+/** @file server/main.cpp
+ *  @brief Drogon startup, session lifecycle, and JSON endpoints for Trading Lab.
+ */
 #include "../examples/SweepScenario.h"
 
 #include <drogon/drogon.h>
@@ -17,6 +20,7 @@
 namespace {
 using drogon::HttpRequestPtr;
 using drogon::HttpResponsePtr;
+/** @brief Callback that sends an HTTP response to the client. */
 using Reply = std::function<void(const HttpResponsePtr&)>;
 
 constexpr char symbol[] = "NVDA";
@@ -24,13 +28,19 @@ constexpr char sessionKey[] = "nvdaSimulation";
 constexpr std::size_t tapeLimit = 50;
 constexpr PriceTicks maxSafeJsonInteger = 9'007'199'254'740'991;
 
-// Drogon stores one simulation for each active session.
+/** @brief State owned by one active browser session. */
 struct Simulation {
-    Book book;
-    const sweep_demo::Sellers seedSellers = sweep_demo::seed(book);
-    std::deque<Fill> recentFills;
+    Book book;                                                     ///< Order book for NVDA.
+    const sweep_demo::Sellers seedSellers = sweep_demo::seed(book); ///< IDs of the starting asks.
+    std::deque<Fill> recentFills;                                   ///< Up to 50 fills in chronological order.
 };
 
+/**
+ * @brief Builds an API response with JSON content and caching disabled.
+ * @param body JSON value to send.
+ * @param status HTTP status to report. Defaults to 200.
+ * @return Drogon response ready to pass to the reply callback.
+ */
 HttpResponsePtr jsonResponse(const Json::Value& body, drogon::HttpStatusCode status = drogon::k200OK) {
     auto response = drogon::HttpResponse::newHttpJsonResponse(body);
     response->setStatusCode(status);
@@ -38,12 +48,23 @@ HttpResponsePtr jsonResponse(const Json::Value& body, drogon::HttpStatusCode sta
     return response;
 }
 
+/**
+ * @brief Builds an API error response with a top-level error field.
+ * @param status HTTP error status.
+ * @param message Client-facing error text.
+ * @return JSON response with the given status and message.
+ */
 HttpResponsePtr errorResponse(drogon::HttpStatusCode status, const char* message) {
     Json::Value body(Json::objectValue);
     body["error"] = message;
     return jsonResponse(body, status);
 }
 
+/**
+ * @brief Converts a match to the JSON shape used by receipts and the recent tape.
+ * @param fill Executed match.
+ * @return JSON object with both order IDs, the tick price, quantity, and event sequence.
+ */
 Json::Value fillJson(const Fill& fill) {
     Json::Value item(Json::objectValue);
     item["incomingOrderId"] = Json::UInt64(fill.incomingOrderId);
@@ -54,6 +75,12 @@ Json::Value fillJson(const Fill& fill) {
     return item;
 }
 
+/**
+ * @brief Maps an order status to its API string.
+ * @param status Status from the matching engine.
+ * @return The string resting, partiallyFilled, or filled.
+ * @throws std::logic_error If the status is outside the defined enum values.
+ */
 const char* statusName(OrderStatus status) {
     switch (status) {
         case OrderStatus::Resting: return "resting";
@@ -63,6 +90,12 @@ const char* statusName(OrderStatus status) {
     throw std::logic_error("Unknown order status");
 }
 
+/**
+ * @brief Converts one submission receipt to JSON and echoes the client request ID.
+ * @param receipt Result from Book::submitLimitOrder().
+ * @param requestId Client-supplied identifier for this request.
+ * @return JSON receipt with quantities, event sequence bounds, and ordered fills.
+ */
 Json::Value receiptJson(const ExecutionReceipt& receipt, const std::string& requestId) {
     Json::Value result(Json::objectValue);
     result["requestId"] = requestId;
@@ -79,6 +112,14 @@ Json::Value receiptJson(const ExecutionReceipt& receipt, const std::string& requ
     return result;
 }
 
+/**
+ * @brief Aggregates resting quantities by price and collects the visitor's open orders.
+ * @param orders One side of the book in price and arrival order.
+ * @param simulation Supplies the IDs of the seed orders.
+ * @param side API label for the side, either buy or sell.
+ * @param[in,out] openOrders Array to which individual visitor orders are appended.
+ * @return JSON array of price levels in the same order as the input side.
+ */
 Json::Value depthJson(const std::vector<Order>& orders, const Simulation& simulation,
                       const char* side, Json::Value& openOrders) {
     Json::Value depth(Json::arrayValue);
@@ -108,6 +149,11 @@ Json::Value depthJson(const std::vector<Order>& orders, const Simulation& simula
     return depth;
 }
 
+/**
+ * @brief Builds the current market and activity snapshot.
+ * @param simulation Session state to read.
+ * @return Symbol, both sides of the book, individual open orders, and recent fills.
+ */
 Json::Value snapshotJson(const Simulation& simulation) {
     Json::Value snapshot(Json::objectValue);
     snapshot["symbol"] = symbol;
@@ -123,10 +169,20 @@ Json::Value snapshotJson(const Simulation& simulation) {
     return snapshot;
 }
 
+/**
+ * @brief Looks up the simulation associated with the request's Drogon session.
+ * @param request Incoming request whose Drogon session is queried.
+ * @return Session state, or an empty pointer for an uninitialized session.
+ */
 std::shared_ptr<Simulation> getSimulation(const HttpRequestPtr& request) {
     return request->session()->get<std::shared_ptr<Simulation>>(sessionKey);
 }
 
+/**
+ * @brief Handles POST /api/session by opening or resuming a simulation.
+ * @param request Incoming request. Its Drogon session can be new or existing.
+ * @param reply Receives HTTP 200 with the current snapshot.
+ */
 void startSession(const HttpRequestPtr& request, Reply&& reply) {
     auto simulation = getSimulation(request);
     if (!simulation) {
@@ -136,6 +192,13 @@ void startSession(const HttpRequestPtr& request, Reply&& reply) {
     reply(jsonResponse(snapshotJson(*simulation)));
 }
 
+/**
+ * @brief Handles POST /api/session/reset by replacing the caller's simulation.
+ *
+ * Restores the starting asks, resets book counters, and clears the fill tape.
+ * @param request Incoming request for the active session.
+ * @param reply Receives HTTP 200 with the fresh snapshot, or 401 if no simulation exists.
+ */
 void resetSession(const HttpRequestPtr& request, Reply&& reply) {
     if (!getSimulation(request)) {
         reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
@@ -151,6 +214,11 @@ void resetSession(const HttpRequestPtr& request, Reply&& reply) {
     reply(response);
 }
 
+/**
+ * @brief Handles GET /api/book by reading the caller's order book and activity.
+ * @param request Incoming request for the active session.
+ * @param reply Receives HTTP 200 with the current snapshot, or 401 if no simulation exists.
+ */
 void readBook(const HttpRequestPtr& request, Reply&& reply) {
     if (const auto simulation = getSimulation(request)) {
         reply(jsonResponse(snapshotJson(*simulation)));
@@ -159,11 +227,24 @@ void readBook(const HttpRequestPtr& request, Reply&& reply) {
     }
 }
 
+/**
+ * @brief Checks the parsed JSON type before converting a number to C++.
+ * @param value JSON field to validate.
+ * @return True for a signed or unsigned JSON integer.
+ */
 bool isInteger(const Json::Value& value) {
-    // Check the parsed type before converting the number to C++.
     return value.type() == Json::intValue || value.type() == Json::uintValue;
 }
 
+/**
+ * @brief Handles POST /api/orders by validating and submitting one limit order.
+ *
+ * The JSON body contains requestId, symbol, side, priceTicks, and quantity.
+ * The request ID is echoed for correlation. Each valid request submits an order.
+ * @param request Incoming request for the active session with an NVDA order body.
+ * @param reply Receives HTTP 200 with the receipt, 400 for invalid input, or 401
+ *              if no simulation exists.
+ */
 void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
     const auto simulation = getSimulation(request);
     if (!simulation) {
@@ -208,6 +289,11 @@ void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
     reply(jsonResponse(receiptJson(receipt, requestId.asString())));
 }
 
+/**
+ * @brief Reads the local listener port from the PORT environment variable.
+ * @return Configured port, or 8080 when PORT is unset.
+ * @throws std::invalid_argument If PORT falls outside 1 to 65535 or contains nonnumeric text.
+ */
 unsigned short portFromEnvironment() {
     const char* value = std::getenv("PORT");
     if (value == nullptr) {
@@ -224,6 +310,12 @@ unsigned short portFromEnvironment() {
 }
 }
 
+/**
+ * @brief Registers the API, configures sessions and assets, and starts Drogon on loopback.
+ * @param argc Number of command-line arguments.
+ * @param argv Command-line arguments. The optional first argument sets the asset directory.
+ * @return Zero after normal shutdown, or one if a standard exception escapes.
+ */
 int main(int argc, char** argv) {
     try {
         const auto port = portFromEnvironment();

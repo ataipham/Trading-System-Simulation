@@ -1,6 +1,9 @@
 //
 // Created by ataip on 6/24/2026.
 //
+/** @file Order.cpp
+ *  @brief Implements order validation, price conversion, and accessors.
+ */
 #include "Order.h"
 
 #include <algorithm>

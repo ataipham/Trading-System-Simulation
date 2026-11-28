@@ -9,11 +9,21 @@ const number = new Intl.NumberFormat('en-US')
 const defaultPrice = '100.00'
 const defaultQuantity = '25'
 
+/**
+ * Formats an integer tick price as dollars with two decimal places.
+ * @param ticks Price in cents.
+ * @returns Formatted dollar amount, such as $99.05.
+ */
 function dollars(ticks: number) {
   const cents = BigInt(ticks)
   return '$' + number.format(cents / 100n) + '.' + String(cents % 100n).padStart(2, '0')
 }
 
+/**
+ * Parses a positive dollar amount with up to two decimal places.
+ * @param value Raw price text from the order form.
+ * @returns Integer cents, or null for invalid input or an unsafe integer.
+ */
 function parsePrice(value: string) {
   const parts = /^(\d+)(?:\.(\d{0,2}))?$/.exec(value.trim())
   if (!parts) return null
@@ -22,6 +32,11 @@ function parsePrice(value: string) {
   return ticks > 0n && ticks <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(ticks) : null
 }
 
+/**
+ * Renders one side of the book with bars scaled by resting quantity.
+ * @param props Side, ordered price levels, and maximum quantity across both sides.
+ * @returns Bid or ask depth table.
+ */
 function Depth({ side, levels, max }: { side: Side; levels: PriceLevel[]; max: number }) {
   const title = side === 'buy' ? 'Bids' : 'Asks'
   return (
@@ -44,6 +59,11 @@ function Depth({ side, levels, max }: { side: Side; levels: PriceLevel[]; max: n
 
 const statusNames = { resting: 'Resting', partiallyFilled: 'Partially filled', filled: 'Filled' }
 
+/**
+ * Displays the incoming order's outcome and its volume-weighted fill price.
+ * @param props Receipt received from the order endpoint.
+ * @returns Receipt panel for the latest submission.
+ */
 function Receipt({ receipt }: { receipt: OrderReceipt }) {
   const filled = BigInt(receipt.filledQuantity)
   const totalCents = receipt.fills.reduce((total, fill) => total + BigInt(fill.priceTicks) * BigInt(fill.quantity), 0n)
@@ -64,6 +84,11 @@ function Receipt({ receipt }: { receipt: OrderReceipt }) {
   )
 }
 
+/**
+ * Shows recent fills newest first and the order IDs of the selected match.
+ * @param props Chronological fills, the selected sequence, and its change callback.
+ * @returns Trade tape and optional details for the selected fill.
+ */
 function TradeTape({ fills, selection, onSelect }: {
   fills: Fill[]
   selection: number | null
@@ -97,6 +122,7 @@ function TradeTape({ fills, selection, onSelect }: {
   )
 }
 
+/** Renders the NVDA terminal and owns its session, form, and feedback state. */
 function TradingLab() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [connection, setConnection] = useState<'connecting' | 'ready' | 'offline'>('connecting')
@@ -110,6 +136,7 @@ function TradingLab() {
   const [pending, setPending] = useState<'order' | 'reset' | null>(null)
   const busy = pending !== null
 
+  /** Opens or resumes the browser's simulation and updates its connection status. */
   async function connect() {
     setConnection('connecting')
     setError('')
@@ -124,6 +151,10 @@ function TradingLab() {
 
   useEffect(() => { void connect() }, [])
 
+  /**
+   * Resets the current book and restores the order form defaults on success.
+   * Clears the receipt and fill selection after the request ends.
+   */
   async function reset() {
     if (connection !== 'ready' || busy) return
 
@@ -145,6 +176,10 @@ function TradingLab() {
     }
   }
 
+  /**
+   * Validates the order ticket, submits it, and refreshes the book after acceptance.
+   * @param event Form submission event whose default navigation is prevented.
+   */
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (connection !== 'ready' || busy) return

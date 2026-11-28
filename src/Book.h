@@ -1,6 +1,10 @@
 #ifndef UNTITLED2_ORDERBOOK_H
 #define UNTITLED2_ORDERBOOK_H
 
+/** @file Book.h
+ *  @brief Limit order matching, execution receipts, and resting order queries.
+ */
+
 #include "Order.h"
 
 #include <concepts>
@@ -8,58 +12,113 @@
 #include <queue>
 #include <vector>
 
+/** @brief Sequence number for an acceptance, fill, or resting event in one book. */
 using EventSequence = std::uint64_t;
 
+/** @brief Resulting state of the incoming order after one submission. */
 enum class OrderStatus {
-    Resting,
-    PartiallyFilled,
-    Filled,
+    Resting,         ///< All requested shares entered the book.
+    PartiallyFilled, ///< Some shares executed and the rest entered the book.
+    Filled,          ///< All requested shares executed.
 };
 
-/// One match at the resting order's price.
+/** @brief One match between an incoming and a resting order. */
 struct Fill {
-    OrderId incomingOrderId;
-    OrderId restingOrderId;
-    PriceTicks priceTicks;
-    int quantity;
-    EventSequence sequence;
+    OrderId incomingOrderId; ///< ID of the newly submitted order.
+    OrderId restingOrderId;  ///< ID of the order already waiting in the book.
+    PriceTicks priceTicks;   ///< Execution price in cents, taken from the resting order.
+    int quantity;            ///< Number of shares executed in this match.
+    EventSequence sequence;  ///< Position of this match in the book's event sequence.
 
+    /** @return True when both fills have identical field values. */
     bool operator==(const Fill&) const = default;
 };
 
-/// The result of one submission, with fills in execution order.
+/** @brief Result of one submission at the time the book processed it. */
 struct ExecutionReceipt {
-    OrderId orderId;
-    OrderStatus status;
-    int filledQuantity;
-    int remainingQuantity;
-    EventSequence acceptedSequence;
-    EventSequence finalSequence;
-    std::vector<Fill> fills;
+    OrderId orderId;                 ///< ID assigned to the incoming order.
+    OrderStatus status;              ///< State of the incoming order after matching.
+    int filledQuantity;              ///< Total number of shares executed.
+    int remainingQuantity;           ///< Number of shares resting after submission.
+    EventSequence acceptedSequence; ///< Sequence of the acceptance event.
+    EventSequence finalSequence;    ///< Sequence of the last fill or resting event.
+    std::vector<Fill> fills;          ///< Matches in execution order.
 
+    /** @return True when both receipts, including their ordered fills, are equal. */
     bool operator==(const ExecutionReceipt&) const = default;
 };
 
+/**
+ * @brief In-memory limit order book for one instrument.
+ *
+ * Matches the best price first and serves earlier submissions first at a tie.
+ * Order IDs and event sequences start at one and belong to each book instance.
+ * @note Callers must synchronize concurrent access that involves a write.
+ */
 class Book {
 public:
-    /// Submits a limit order with a positive tick price and share count.
+    /**
+     * @brief Submits a limit order using an integer tick price.
+     * @param type Buy or sell side.
+     * @param price Positive limit price in cents.
+     * @param quantity Positive number of shares to submit.
+     * @return Assigned order ID, fills, and resting share count in a receipt.
+     * @throws std::invalid_argument If the side, tick price, or share count is invalid.
+     */
     [[nodiscard]] ExecutionReceipt submitLimitOrder(OrderType type, PriceTicks price, int quantity);
-    // Prevent a dollar price such as 99.05 from being truncated to 99 ticks.
+
+    /** @brief Rejects floating-point prices at compile time to prevent truncation to cents. */
     ExecutionReceipt submitLimitOrder(OrderType, std::floating_point auto, int) = delete;
 
-    /// Takes dollars and writes the unfilled share count back to quantity.
+    /**
+     * @brief Submits a limit order using a dollar price.
+     * @param type Buy or sell side.
+     * @param price Positive dollar price representable in whole cents.
+     * @param[in,out] quantity Requested shares on entry and resting shares on success.
+     * @return Receipt for this submission.
+     * @throws std::invalid_argument If the side, dollar price, or share count is invalid.
+     */
     ExecutionReceipt placeOrder(OrderType type, double price, int& quantity);
-    /// Writes the book-assigned ID and unfilled share count back to order.
+
+    /**
+     * @brief Matches an order and adds any remainder at the original limit price.
+     * @param[in,out] order Order to submit. Receives the new ID and remaining shares on success.
+     * @return Receipt containing each fill at the resting order's price.
+     * @throws std::invalid_argument If the order's share count is zero or negative.
+     */
     ExecutionReceipt placeOrder(Order& order);
+
+    /**
+     * @brief Prints resting order IDs, quantities, and timestamps on both sides at one price.
+     * @param price Dollar price to display.
+     */
     void displayOrderAtPrice(double price) const;
 
-    // Exact-price queries return copies in arrival order.
+    /**
+     * @brief Looks up resting orders by exact dollar price.
+     * @param type Side to inspect.
+     * @param price Dollar price to look up.
+     * @return Copies in arrival order, or an empty queue for an invalid price or absent level.
+     */
     [[nodiscard]] std::queue<Order> getRestingOrdersAtPrice(OrderType type, double price) const;
+
+    /**
+     * @brief Looks up resting orders by exact tick price.
+     * @param type Side to inspect.
+     * @param price Price in cents to look up.
+     * @return Copies in arrival order, or an empty queue if the level is absent.
+     */
     [[nodiscard]] std::queue<Order> getRestingOrdersAtTicks(OrderType type, PriceTicks price) const;
-    /// Returns copies from best to worst price, then in arrival order within each level.
+
+    /**
+     * @brief Reads the resting orders on one side of the book.
+     * @param type Side to inspect.
+     * @return Copies from best to worst price, then in arrival order within each level.
+     */
     [[nodiscard]] std::vector<Order> getRestingOrders(OrderType type) const;
 
 private:
+    /** @brief FIFO list of resting orders at one tick price. */
     struct PriceLevel {
         PriceTicks price;
         std::list<Order> orders;
@@ -72,6 +131,10 @@ private:
     OrderId nextOrderId = 1;
     EventSequence nextEventSequence = 1;
 
+    /**
+     * @brief Appends a copy of an order to its price level, creating the level if needed.
+     * @param order Accepted order with shares left to rest.
+     */
     void addRestingOrder(const Order& order);
 };
 

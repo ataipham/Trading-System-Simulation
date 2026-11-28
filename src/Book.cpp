@@ -1,3 +1,6 @@
+/** @file Book.cpp
+ *  @brief Implements matching, price level lookup, and book queries.
+ */
 #include "Book.h"
 
 #include <algorithm>
@@ -6,7 +9,14 @@
 #include <stdexcept>
 
 namespace {
-// The result is either the requested level or its sorted insertion position.
+/**
+ * @brief Finds a price level or the position where it belongs in the sorted vector.
+ * @param levels Price levels sorted in the direction given by descending.
+ * @param price Target price in cents.
+ * @param descending True for bids sorted high to low, false for asks sorted low to high.
+ * @return Iterator to the first level that can follow price in the requested order,
+ *         including the matching level if present, or levels.end().
+ */
 auto findPriceLevel(auto& levels, PriceTicks price, bool descending) {
     return std::lower_bound(levels.begin(), levels.end(), price,
         [descending](const auto& level, PriceTicks target) {
