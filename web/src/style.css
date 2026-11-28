@@ -62,6 +62,7 @@ h2 { font-size: 1rem; font-weight: 720; }
 .panel-title { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: .95rem 1.1rem; border-bottom: 1px solid var(--line); }
 .panel-title span { color: var(--muted); font-size: .875rem; }
 .book-panel { min-height: 17rem; }
+.book-status { color: var(--muted); padding: .9rem 1.1rem; font-size: .9375rem; }
 .depth-grid { display: grid; grid-template-columns: 1fr 1fr; }
 .depth + .depth { border-left: 1px solid var(--line); }
 .depth-title { display: flex; align-items: center; gap: .5rem; font-size: .875rem; font-weight: 700; padding: .8rem 1.1rem .55rem; }
@@ -123,5 +124,5 @@ fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
   .topbar-inner { flex-wrap: wrap; gap: .65rem; padding: .65rem 0; }
   main { padding-top: 1.35rem; }
   .activity-grid { grid-template-columns: 1fr; }
-  th, td, td.empty, .depth-title { padding-left: .7rem; padding-right: .7rem; }
+  th, td, td.empty, .depth-title, .book-status { padding-left: .7rem; padding-right: .7rem; }
 }

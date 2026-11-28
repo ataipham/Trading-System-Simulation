@@ -37,7 +37,7 @@ The React page lets a visitor submit simulated NVDA limit orders, inspect fills,
 
 `TradingLab` stores the latest server snapshot separately from local display state. Its form starts at **Buy, $100.00, 25 shares**. The latest receipt, selected fill, form fields and error message belong to the React page. Refreshing reloads those local values, then retrieves the book and tape from the server using the session cookie. `pending` marks a submission or reset in progress, so the page disables both actions during either request. [Page component](main.tsx)
 
-1. **Connect.** `useEffect()` calls `connect()` on mount. A successful session request updates the snapshot and sets the status to Connected. A failure shows Disconnected and a Reconnect button.
+1. **Connect.** `useEffect()` calls `connect()` on mount. A successful session request updates the snapshot and sets the status to Connected. Before the first snapshot, the order book shows Loading book or Book unavailable. A failure shows Disconnected and a Reconnect button.
 2. **Submit.** `submit()` prevents the browser's default form navigation, validates a positive whole number of shares, and calls `parsePrice()` to turn the typed decimal price into integer cents. It saves the server's receipt and then refreshes the book with `readBook()`. An HTTP 400 response shows the server's validation message. A connection error distinguishes a confirmed submission whose refresh failed from a submission whose outcome is unknown.
 3. **Reset.** The top-bar button calls `reset()`. A successful response replaces the snapshot and restores the form defaults. The receipt and fill selection are cleared when the request ends. On failure the page offers Reconnect to fetch the current book before continuing.
 

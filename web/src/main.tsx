@@ -227,11 +227,11 @@ function TradingLab() {
     }
   }
 
-  const bids = snapshot?.bids ?? []
-  const asks = snapshot?.asks ?? []
-  const bestBid = bids[0]?.priceTicks
-  const bestAsk = asks[0]?.priceTicks
-  const maxDepth = [...bids, ...asks].reduce((max, level) => Math.max(max, level.quantity), 1)
+  const bestBid = snapshot?.bids[0]?.priceTicks
+  const bestAsk = snapshot?.asks[0]?.priceTicks
+  const maxDepth = snapshot
+    ? [...snapshot.bids, ...snapshot.asks].reduce((max, level) => Math.max(max, level.quantity), 1)
+    : 1
   const connectionLabel = { connecting: 'Connecting', ready: 'Connected', offline: 'Disconnected' }[connection]
 
   return (
@@ -262,10 +262,16 @@ function TradingLab() {
         <div className="market-grid">
           <section className="panel book-panel">
             <div className="panel-title"><h2>Order book</h2><span>Market depth</span></div>
-            <div className="depth-grid">
-              <Depth side="buy" levels={bids} max={maxDepth} />
-              <Depth side="sell" levels={asks} max={maxDepth} />
-            </div>
+            {snapshot ? (
+              <div className="depth-grid">
+                <Depth side="buy" levels={snapshot.bids} max={maxDepth} />
+                <Depth side="sell" levels={snapshot.asks} max={maxDepth} />
+              </div>
+            ) : (
+              <p className="book-status" role="status">
+                {connection === 'offline' ? 'Book unavailable.' : 'Loading book…'}
+              </p>
+            )}
           </section>
 
           <section className="panel ticket">
@@ -292,23 +298,25 @@ function TradingLab() {
           </section>
         </div>
 
-        <div className="activity-grid">
-          <TradeTape fills={snapshot?.recentFills ?? []} selection={selectedFill} onSelect={setSelectedFill} />
-          <section className="panel lower-panel">
-            <div className="panel-title"><h2>Open orders</h2><span>Your orders</span></div>
-            <table aria-label="Open orders">
-              <thead><tr><th scope="col">Order</th><th scope="col">Side</th><th scope="col">Limit (USD)</th><th scope="col">Open</th></tr></thead>
-              <tbody>
-                {snapshot?.openOrders.map(order => (
-                  <tr key={order.orderId}><td>#{order.orderId}</td>
-                    <td className={`${order.side}-text`}>{order.side === 'buy' ? 'Buy' : 'Sell'}</td>
-                    <td>{dollars(order.priceTicks)}</td><td>{number.format(order.quantity)}</td></tr>
-                ))}
-                {!snapshot?.openOrders.length && <tr><td colSpan={4} className="empty">You have no open orders.</td></tr>}
-              </tbody>
-            </table>
-          </section>
-        </div>
+        {snapshot && (
+          <div className="activity-grid">
+            <TradeTape fills={snapshot.recentFills} selection={selectedFill} onSelect={setSelectedFill} />
+            <section className="panel lower-panel">
+              <div className="panel-title"><h2>Open orders</h2><span>Your orders</span></div>
+              <table aria-label="Open orders">
+                <thead><tr><th scope="col">Order</th><th scope="col">Side</th><th scope="col">Limit (USD)</th><th scope="col">Open</th></tr></thead>
+                <tbody>
+                  {snapshot.openOrders.map(order => (
+                    <tr key={order.orderId}><td>#{order.orderId}</td>
+                      <td className={`${order.side}-text`}>{order.side === 'buy' ? 'Buy' : 'Sell'}</td>
+                      <td>{dollars(order.priceTicks)}</td><td>{number.format(order.quantity)}</td></tr>
+                  ))}
+                  {!snapshot.openOrders.length && <tr><td colSpan={4} className="empty">You have no open orders.</td></tr>}
+                </tbody>
+              </table>
+            </section>
+          </div>
+        )}
       </main>
     </>
   )
