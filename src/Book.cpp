@@ -1,174 +1,145 @@
-//
-// Created by ataip on 6/24/2026.
-//
 #include "Book.h"
+
+#include <algorithm>
+#include <deque>
 #include <iostream>
+#include <stdexcept>
 
-using namespace std;
+namespace {
+auto findPriceLevel(auto& levels, PriceTicks price, bool descending) {
+    return std::lower_bound(levels.begin(), levels.end(), price,
+        [descending](const auto& level, PriceTicks target) {
+            return descending ? level.price > target : level.price < target;
+        });
+}
+}
 
-bool Book::executeOrder(const OrderType &type, const double &price, int& quantity) {
-    if (type == OrderType::Buy) {
-        // look for lowest Ask
-        while (!asks.empty() && quantity > 0) {
-            PriceLevel& lowestAsk = asks.front();
-            if (lowestAsk.price > price) {
+ExecutionReceipt Book::submitLimitOrder(OrderType type, PriceTicks price, int quantity) {
+    Order order(type, price, quantity, Order::InTicks{});
+    return placeOrder(order);
+}
+
+ExecutionReceipt Book::placeOrder(OrderType type, double price, int& quantity) {
+    Order order(type, price, quantity);
+    auto receipt = placeOrder(order);
+    quantity = receipt.remainingQuantity;
+    return receipt;
+}
+
+ExecutionReceipt Book::placeOrder(Order& order) {
+    if (order.get_quantity() <= 0) {
+        throw std::invalid_argument("A submitted order needs a positive quantity");
+    }
+
+    const bool isBuy = order.get_type() == OrderType::Buy;
+    const PriceTicks limit = order.get_price_ticks();
+    auto& opposite = isBuy ? asks : bids;
+    ExecutionReceipt receipt{
+        .orderId = nextOrderId,
+        .status = OrderStatus::Resting,
+        .filledQuantity = 0,
+        .remainingQuantity = order.get_quantity(),
+        .acceptedSequence = nextEventSequence,
+        .finalSequence = nextEventSequence,
+        .fills = {},
+    };
+
+    // Prepare the receipt and allocate any resting remainder before consuming orders.
+    for (const auto& level : opposite) {
+        if (receipt.remainingQuantity == 0 || (isBuy ? level.price > limit : level.price < limit)) {
+            break;
+        }
+        for (const auto& resting : level.orders) {
+            const int quantity = std::min(receipt.remainingQuantity, resting.get_quantity());
+            receipt.fills.push_back({
+                receipt.orderId, resting.get_id(), level.price, quantity, ++receipt.finalSequence,
+            });
+            receipt.remainingQuantity -= quantity;
+            if (receipt.remainingQuantity == 0) {
                 break;
             }
-
-            queue<Order>& queueOfOrders = lowestAsk.orders;
-
-            while (!queueOfOrders.empty()) {
-                Order& order = queueOfOrders.front();
-                quantity -= order.get_quantity();
-
-                if (quantity >= 0) {
-                    queueOfOrders.pop();
-                }
-                else {
-                    order.set_quantity(-quantity);
-                    quantity = 0;
-                    break;
-                }
-            }
-
-            if (queueOfOrders.empty()) {
-                asks.erase(asks.begin());
-            }
-        }
-
-    }
-    else {
-        // look for highest bid
-        while (!bids.empty() && quantity > 0) {
-            PriceLevel& highestBid = bids.front();
-
-            if (highestBid.price < price) {
-                break; // No more matching prices
-            }
-
-            queue<Order>& queueOfOrders = highestBid.orders;
-
-            while (!queueOfOrders.empty()) {
-                Order& order = queueOfOrders.front();
-                quantity -= order.get_quantity();
-
-                if (quantity >= 0) {
-                    queueOfOrders.pop(); // fully filled resting order
-                } 
-                else {
-                    order.set_quantity(-quantity); // partially filled resting order
-                    quantity = 0; // our incoming order is fully filled
-                    break;
-                }
-            }
-
-            if (queueOfOrders.empty()) {
-                bids.erase(bids.begin()); // remove empty price level
-            }
         }
     }
-    return quantity == 0;
-}
 
-void Book::makeNewOrder(const Order& newOrder, const OrderType& type, const double& price) {
-
-    if (type == OrderType::Buy) {
-        auto it = lower_bound(bids.begin(), bids.end(), price,
-            [](const PriceLevel& level, double p) {return level.price > p;});
-        if (it != bids.end() && it->price == price) {
-            it->orders.push(newOrder);
-        }
-        else {
-            it = bids.insert(it, {price, std::queue<Order>()});
-            it->orders.push(newOrder);
-        }
-    }
-    else {
-        auto it = lower_bound(asks.begin(), asks.end(), price,
-            [](const PriceLevel& level, double p) {return level.price < p;});
-        if (it != asks.end() && it->price == price) {
-            it->orders.push(newOrder);
-        }
-        else {
-            it = asks.insert(it, {price, std::queue<Order>()});
-            it->orders.push(newOrder);
-        }
-    }
-}
-
-void Book::placeOrder(OrderType& type, const double& price, int& quantity)
-{
-
-    if (executeOrder(type, price, quantity) == false) {
-        // const Order* newOrder = new Order(type, price, quantity);
-        const Order newOrder(type, price, quantity); 
-        makeNewOrder(newOrder, type, price);
-    }
-}
-
-void Book::placeOrder(Order &order) {
-    OrderType type = order.get_type();
-    double price = order.get_price();
-    int quantity = order.get_quantity();
-
-    bool fullyFilled = executeOrder(type, price, quantity);
-    // We must ALWAYS update the order's quantity, even if it was fully filled (to set it to 0)
-    order.set_quantity(quantity);
-
-    if (!fullyFilled) {
-        makeNewOrder(order, type, price);
-    }
-}
-
-queue<Order> Book::getRestingOrdersAtPrice(OrderType type, const double &price) const {
-    if (type == OrderType::Buy) {
-        auto it = lower_bound(bids.begin(), bids.end(), price,
-            [](const PriceLevel& level, double p) {return level.price > p;});
-        if (it != bids.end() && it->price == price) {
-            return it->orders;
+    receipt.filledQuantity = order.get_quantity() - receipt.remainingQuantity;
+    Order accepted = order;
+    accepted.id = receipt.orderId;
+    accepted.set_quantity(receipt.remainingQuantity);
+    if (receipt.remainingQuantity > 0) {
+        addRestingOrder(accepted);
+        ++receipt.finalSequence;
+        if (receipt.filledQuantity > 0) {
+            receipt.status = OrderStatus::PartiallyFilled;
         }
     } else {
-        auto it = lower_bound(asks.begin(), asks.end(), price,
-            [](const PriceLevel& level, double p) {return level.price < p;});
-        if (it != asks.end() && it->price == price) {
-            return it->orders;
-        }
+        receipt.status = OrderStatus::Filled;
     }
 
-    return std::queue<Order>();
+    auto level = opposite.begin();
+    for (const auto& fill : receipt.fills) {
+        auto& resting = level->orders.front();
+        if (resting.get_quantity() == fill.quantity) {
+            level->orders.pop_front();
+            if (level->orders.empty()) {
+                ++level;
+            }
+        } else {
+            resting.set_quantity(resting.get_quantity() - fill.quantity);
+        }
+    }
+    opposite.erase(opposite.begin(), level);
+
+    order = accepted;
+    ++nextOrderId;
+    nextEventSequence = receipt.finalSequence + 1;
+    return receipt;
 }
 
-void Book::displayOrderAtPrice(double price)
-{
-    bool found = false;
-    
-    auto bidIt = std::lower_bound(bids.begin(), bids.end(), price, 
-        [](const PriceLevel& level, double p) { return level.price > p; });
-    if (bidIt != bids.end() && bidIt->price == price) {
-        found = true;
-        queue<Order> q = bidIt->orders;
-        cout << "--- Bids at " << price << " ---\n";
-        while (!q.empty()) {
-            Order o = q.front();
-            cout << "ID: " << o.get_id() << " | Qty: " << o.get_quantity() << " | Time: " << o.get_timestamp() << "\n";
-            q.pop();
-        }
+void Book::addRestingOrder(const Order& order) {
+    const bool isBuy = order.get_type() == OrderType::Buy;
+    auto& levels = isBuy ? bids : asks;
+    const PriceTicks price = order.get_price_ticks();
+    const auto level = findPriceLevel(levels, price, isBuy);
+    if (level != levels.end() && level->price == price) {
+        level->orders.push_back(order);
+    } else {
+        levels.insert(level, PriceLevel{price, {order}});
     }
+}
 
-    auto askIt = std::lower_bound(asks.begin(), asks.end(), price, 
-        [](const PriceLevel& level, double p) { return level.price < p; });
-    if (askIt != asks.end() && askIt->price == price) {
+std::queue<Order> Book::getRestingOrdersAtPrice(OrderType type, double price) const {
+    const auto ticks = Order::ticksFromDollars(price);
+    return ticks ? getRestingOrdersAtTicks(type, *ticks) : std::queue<Order>{};
+}
+
+std::queue<Order> Book::getRestingOrdersAtTicks(OrderType type, PriceTicks price) const {
+    const bool isBuy = type == OrderType::Buy;
+    const auto& levels = isBuy ? bids : asks;
+    const auto level = findPriceLevel(levels, price, isBuy);
+    if (level == levels.end() || level->price != price) {
+        return {};
+    }
+    return std::queue<Order>(std::deque<Order>(level->orders.begin(), level->orders.end()));
+}
+
+void Book::displayOrderAtPrice(double price) const {
+    bool found = false;
+    for (const auto type : {OrderType::Buy, OrderType::Sell}) {
+        auto orders = getRestingOrdersAtPrice(type, price);
+        if (orders.empty()) {
+            continue;
+        }
         found = true;
-        queue<Order> q = askIt->orders;
-        cout << "--- Asks at " << price << " ---\n";
-        while (!q.empty()) {
-            Order order = q.front();
-            cout << "ID: " << order.get_id() << " | Qty: " << order.get_quantity() << " | Time: " << order.get_timestamp() << "\n";
-            q.pop();
+        const char* side = type == OrderType::Buy ? "Bids" : "Asks";
+        std::cout << "--- " << side << " at " << price << " ---\n";
+        while (!orders.empty()) {
+            const auto& order = orders.front();
+            std::cout << "ID: " << order.get_id() << " | Qty: " << order.get_quantity()
+                      << " | Time: " << order.get_timestamp() << '\n';
+            orders.pop();
         }
     }
-    
     if (!found) {
-        cout << "No orders found at price " << price << "\n";
+        std::cout << "No orders found at price " << price << '\n';
     }
 }

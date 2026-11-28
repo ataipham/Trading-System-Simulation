@@ -1,39 +1,68 @@
-//
-// Created by ataip on 6/24/2026.
-//
-
 #ifndef UNTITLED2_ORDERBOOK_H
 #define UNTITLED2_ORDERBOOK_H
 
 #include "Order.h"
 
-using namespace std;
+#include <list>
+#include <queue>
+#include <vector>
 
-#define BOOK_DEPTH 10000
+using EventSequence = std::uint64_t;
 
-struct PriceLevel {
-    double price{};
-    queue<Order> orders;
+enum class OrderStatus {
+    Resting,
+    PartiallyFilled,
+    Filled,
+};
+
+struct Fill {
+    OrderId incomingOrderId;
+    OrderId restingOrderId;
+    PriceTicks priceTicks;
+    int quantity;
+    EventSequence sequence;
+
+    bool operator==(const Fill&) const = default;
+};
+
+struct ExecutionReceipt {
+    OrderId orderId;
+    OrderStatus status;
+    int filledQuantity;
+    int remainingQuantity;
+    EventSequence acceptedSequence;
+    EventSequence finalSequence;
+    std::vector<Fill> fills;
+
+    bool operator==(const ExecutionReceipt&) const = default;
 };
 
 class Book {
-private:
-    vector<PriceLevel> bids;
-    vector<PriceLevel> asks;
-    void makeNewOrder(const Order& newOrder, const OrderType& type, const double& price);
-    bool executeOrder(const OrderType& type, const double& price, int& quantity);
-
 public:
-    Book () = default;
-    ~Book() = default;
+    [[nodiscard]] ExecutionReceipt submitLimitOrder(OrderType type, PriceTicks price, int quantity);
 
-    void placeOrder(OrderType &type, const double &price, int &quantity);
-    void placeOrder(Order& order);
-    void displayOrderAtPrice(double price);
+    // Dollar-based adapters preserve the caller's remaining quantity.
+    ExecutionReceipt placeOrder(OrderType type, double price, int& quantity);
+    ExecutionReceipt placeOrder(Order& order);
+    void displayOrderAtPrice(double price) const;
 
-    queue<Order> getRestingOrdersAtPrice(OrderType type, const double& price) const;
+    [[nodiscard]] std::queue<Order> getRestingOrdersAtPrice(OrderType type, double price) const;
+    [[nodiscard]] std::queue<Order> getRestingOrdersAtTicks(OrderType type, PriceTicks price) const;
+
+private:
+    struct PriceLevel {
+        PriceTicks price;
+        std::list<Order> orders;
+    };
+
+    std::vector<PriceLevel> bids;
+    std::vector<PriceLevel> asks;
+    // Order IDs also encode arrival order. The event sequence includes acceptance,
+    // each fill, and a resting event when an order has remaining shares.
+    OrderId nextOrderId = 1;
+    EventSequence nextEventSequence = 1;
+
+    void addRestingOrder(const Order& order);
 };
 
-
-
-#endif //UNTITLED2_ORDERBOOK_H
+#endif // UNTITLED2_ORDERBOOK_H
