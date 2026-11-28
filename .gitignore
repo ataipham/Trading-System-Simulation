@@ -35,6 +35,8 @@
 cmake-build-*/
 build/
 bin/
+web/dist/
+web/node_modules/
 
 # IDE specific files
 .idea/
