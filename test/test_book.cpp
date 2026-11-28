@@ -2,7 +2,11 @@
 // Created by ataip on 6/26/2026.
 //
 #include <gtest/gtest.h>
-#include "../src/Book.h"
+#include "../examples/SweepScenario.h"
+
+#include <stdexcept>
+
+using std::queue;
 
 class BookTest : public ::testing::Test {
 protected:
@@ -266,27 +270,57 @@ TEST_F(BookTest, AskFullFillsSamePrice) {
 }
 
 TEST_F(BookTest, BidSweepsAsks) {
-    Order orderA(OrderType::Sell, 99.01, 10);
-    book.placeOrder(orderA); // ask at 99.01 - best ask
+    const auto sellers = sweep_demo::seed(book);
+    EXPECT_EQ(sellers.first, 1);
+    EXPECT_EQ(sellers.second, 2);
 
-    Order orderB(OrderType::Sell, 99.05, 10);
-    book.placeOrder(orderB); // ask at 99.05
+    Order buy(OrderType::Buy, 100.00, 25);
+    const auto receipt = book.placeOrder(buy);
+    EXPECT_EQ(receipt.orderId, 3);
+    EXPECT_EQ(receipt.orderId, buy.get_id());
+    EXPECT_EQ(receipt.status, OrderStatus::PartiallyFilled);
+    EXPECT_EQ(receipt.filledQuantity, 20);
+    EXPECT_EQ(receipt.remainingQuantity, 5);
+    EXPECT_EQ(receipt.acceptedSequence, 5);
+    EXPECT_EQ(receipt.finalSequence, 8);
+    const std::vector<Fill> expectedFills{
+        {receipt.orderId, sellers.first, 9'901, 10, 6},
+        {receipt.orderId, sellers.second, 9'905, 10, 7},
+    };
+    EXPECT_EQ(receipt.fills, expectedFills);
 
-    Order orderC(OrderType::Buy, 100.00, 25);
-    book.placeOrder(orderC); // aggressive bid sweeps the book
-
-    // Best ask (99.01) should be fully filled
-    EXPECT_EQ(book.getRestingOrdersAtPrice(OrderType::Sell, 99.01).size(), 0);
-
-    // Second best ask (99.05) should be fully filled
-    EXPECT_EQ(book.getRestingOrdersAtPrice(OrderType::Sell, 99.05).size(), 0);
-
-    // Remaining Buy quantity (25 - 10 - 10 = 5) should rest on the book at 100.00
-    EXPECT_EQ(orderC.get_quantity(), 5);
-    queue<Order> restingBids = book.getRestingOrdersAtPrice(OrderType::Buy, 100.00);
-    EXPECT_EQ(restingBids.size(), 1);
+    EXPECT_TRUE(book.getRestingOrdersAtTicks(OrderType::Sell, 9'901).empty());
+    EXPECT_TRUE(book.getRestingOrdersAtTicks(OrderType::Sell, 9'905).empty());
+    EXPECT_EQ(buy.get_quantity(), 5);
+    const auto restingBids = book.getRestingOrdersAtTicks(OrderType::Buy, 10'000);
+    ASSERT_EQ(restingBids.size(), 1);
     EXPECT_EQ(restingBids.front().get_quantity(), 5);
-    EXPECT_EQ(restingBids.front().get_id(), orderC.get_id());
+    EXPECT_EQ(restingBids.front().get_id(), receipt.orderId);
+
+    Book freshBook;
+    sweep_demo::seed(freshBook);
+    EXPECT_EQ(freshBook.submitLimitOrder(OrderType::Buy, sweep_demo::buyLimit, sweep_demo::buyQuantity), receipt);
+}
+
+TEST_F(BookTest, InvalidSellLeavesRestingBidUntouched) {
+    const auto bid = book.submitLimitOrder(OrderType::Buy, 9'905, 10);
+    int quantity = 10;
+    EXPECT_THROW(book.placeOrder(OrderType::Sell, -1.00, quantity), std::invalid_argument);
+    EXPECT_EQ(quantity, 10);
+
+    const auto resting = book.getRestingOrdersAtTicks(OrderType::Buy, 9'905);
+    ASSERT_EQ(resting.size(), 1);
+    EXPECT_EQ(resting.front().get_id(), bid.orderId);
+    EXPECT_EQ(resting.front().get_quantity(), 10);
+
+    const auto sell = book.submitLimitOrder(OrderType::Sell, 9'900, 10);
+    EXPECT_EQ(sell.orderId, bid.orderId + 1);
+    EXPECT_EQ(sell.acceptedSequence, bid.finalSequence + 1);
+    EXPECT_EQ(sell.status, OrderStatus::Filled);
+    EXPECT_EQ(sell.remainingQuantity, 0);
+    const std::vector<Fill> expectedFills{{sell.orderId, bid.orderId, 9'905, 10, sell.finalSequence}};
+    EXPECT_EQ(sell.fills, expectedFills);
+    EXPECT_TRUE(book.getRestingOrdersAtTicks(OrderType::Buy, 9'905).empty());
 }
 
 TEST_F(BookTest, GetRestingOrdersNonExistentPrice) {

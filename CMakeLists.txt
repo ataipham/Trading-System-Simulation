@@ -15,19 +15,14 @@ FetchContent_Declare(
 set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
-# 3. Your Main Executable
-add_executable(untitled2 main.cpp
-        src/Book.h
-        src/Order.h
-        src/Order.cpp
-        src/Book.cpp)
+add_library(matching_engine src/Book.cpp src/Order.cpp)
+target_include_directories(matching_engine PUBLIC src)
 
-# 4. Create the Test Executable
-add_executable(order_tests test/test_order.cpp src/Book.cpp src/Order.cpp
-        test/test_book.cpp)
+add_executable(untitled2 main.cpp)
+target_link_libraries(untitled2 PRIVATE matching_engine)
 
-# 5. Link GTest to the Test Executable
-target_link_libraries(order_tests gtest_main)
+add_executable(order_tests test/test_order.cpp test/test_book.cpp)
+target_link_libraries(order_tests PRIVATE matching_engine GTest::gtest_main)
 
 # 6. Include CTest
 enable_testing()
