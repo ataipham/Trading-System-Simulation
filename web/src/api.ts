@@ -39,6 +39,8 @@ export interface OpenOrder extends PriceLevel {
  * Bids descend by price, asks ascend by price, and fills arrive oldest first.
  */
 export interface Snapshot {
+  /** ID of the current simulation. Resetting the book assigns a new ID. */
+  simulationId: string
   symbol: 'NVDA'
   bids: PriceLevel[]
   asks: PriceLevel[]
@@ -50,6 +52,8 @@ export interface Snapshot {
 
 /** Result of a single submission, including its fills in execution order. */
 export interface OrderReceipt {
+  /** ID of the simulation that accepted this order. */
+  simulationId: string
   /** Client request ID echoed by the server. */
   requestId: string
   /** ID assigned by the book on acceptance. */

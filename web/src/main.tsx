@@ -136,12 +136,21 @@ function TradingLab() {
   const [pending, setPending] = useState<'order' | 'reset' | null>(null)
   const busy = pending !== null
 
+  /** Applies a snapshot and discards selections and receipts from a replaced simulation. */
+  function applySnapshot(next: Snapshot) {
+    if (next.simulationId !== snapshot?.simulationId) {
+      setSelectedFill(null)
+    }
+    setReceipt(current => current?.simulationId === next.simulationId ? current : null)
+    setSnapshot(next)
+  }
+
   /** Opens or resumes the browser's simulation and updates its connection status. */
   async function connect() {
     setConnection('connecting')
     setError('')
     try {
-      setSnapshot(await startSession())
+      applySnapshot(await startSession())
       setConnection('ready')
     } catch {
       setConnection('offline')
@@ -161,7 +170,7 @@ function TradingLab() {
     setPending('reset')
     setError('')
     try {
-      setSnapshot(await resetSession())
+      applySnapshot(await resetSession())
       setSide('buy')
       setPrice(defaultPrice)
       setQuantity(defaultQuantity)
@@ -203,7 +212,7 @@ function TradingLab() {
       setReceipt(await placeOrder(side, ticks, shares))
       // A failed snapshot request can follow a successful order submission.
       accepted = true
-      setSnapshot(await readBook())
+      applySnapshot(await readBook())
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 400 && !accepted) {
         setError(failure.message)

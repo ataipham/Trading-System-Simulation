@@ -4,6 +4,7 @@
 #include "../examples/SweepScenario.h"
 
 #include <drogon/drogon.h>
+#include <drogon/utils/Utilities.h>
 
 #include <charconv>
 #include <cstdlib>
@@ -30,6 +31,7 @@ constexpr PriceTicks maxSafeJsonInteger = 9'007'199'254'740'991;
 
 /** @brief State owned by one active browser session. */
 struct Simulation {
+    const std::string id = drogon::utils::getUuid();               ///< Identifies this run across resets and restarts.
     Book book;                                                     ///< Order book for NVDA.
     const sweep_demo::Sellers seedSellers = sweep_demo::seed(book); ///< IDs of the starting asks.
     std::deque<Fill> recentFills;                                   ///< Up to 50 fills in chronological order.
@@ -94,10 +96,13 @@ const char* statusName(OrderStatus status) {
  * @brief Converts one submission receipt to JSON and echoes the client request ID.
  * @param receipt Result from Book::submitLimitOrder().
  * @param requestId Client-supplied identifier for this request.
+ * @param simulationId ID of the simulation that accepted the order.
  * @return JSON receipt with quantities, event sequence bounds, and ordered fills.
  */
-Json::Value receiptJson(const ExecutionReceipt& receipt, const std::string& requestId) {
+Json::Value receiptJson(const ExecutionReceipt& receipt, const std::string& requestId,
+                        const std::string& simulationId) {
     Json::Value result(Json::objectValue);
+    result["simulationId"] = simulationId;
     result["requestId"] = requestId;
     result["orderId"] = Json::UInt64(receipt.orderId);
     result["status"] = statusName(receipt.status);
@@ -152,10 +157,11 @@ Json::Value depthJson(const std::vector<Order>& orders, const Simulation& simula
 /**
  * @brief Builds the current market and activity snapshot.
  * @param simulation Session state to read.
- * @return Symbol, both sides of the book, individual open orders, and recent fills.
+ * @return Simulation ID, symbol, both sides of the book, individual open orders, and recent fills.
  */
 Json::Value snapshotJson(const Simulation& simulation) {
     Json::Value snapshot(Json::objectValue);
+    snapshot["simulationId"] = simulation.id;
     snapshot["symbol"] = symbol;
     snapshot["openOrders"] = Json::Value(Json::arrayValue);
     snapshot["bids"] = depthJson(simulation.book.getRestingOrders(OrderType::Buy), simulation,
@@ -195,7 +201,7 @@ void startSession(const HttpRequestPtr& request, Reply&& reply) {
 /**
  * @brief Handles POST /api/session/reset by replacing the caller's simulation.
  *
- * Restores the starting asks, resets book counters, and clears the fill tape.
+ * Assigns a fresh simulation ID, restores the starting asks, and clears the fill tape.
  * @param request Incoming request for the active session.
  * @param reply Receives HTTP 200 with the fresh snapshot, or 401 if no simulation exists.
  */
@@ -286,7 +292,7 @@ void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
             simulation->recentFills.pop_front();
         }
     }
-    reply(jsonResponse(receiptJson(receipt, requestId.asString())));
+    reply(jsonResponse(receiptJson(receipt, requestId.asString(), simulation->id)));
 }
 
 /**

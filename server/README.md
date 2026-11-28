@@ -47,11 +47,13 @@ The server accepts `NVDA`, sides `buy` and `sell`, and a nonempty request ID up 
 
 | JSON shape | Fields and order |
 | --- | --- |
-| Receipt | `requestId`, `orderId`, `status`, `filledQuantity`, `remainingQuantity`, `acceptedSequence`, `finalSequence`, and `fills` in execution order. |
+| Receipt | `simulationId`, `requestId`, `orderId`, `status`, `filledQuantity`, `remainingQuantity`, `acceptedSequence`, `finalSequence`, and `fills` in execution order. |
 | Fill | `incomingOrderId`, `restingOrderId`, `priceTicks`, `quantity`, and `sequence`. Order IDs identify the two orders, and sequence identifies the match event within the current book. |
-| Snapshot | `symbol`, `bids`, `asks`, `openOrders`, and `recentFills` in chronological order. |
+| Snapshot | `simulationId`, `symbol`, `bids`, `asks`, `openOrders`, and `recentFills` in chronological order. |
 | Book level | `priceTicks` and the total `quantity` resting at that price. Bids are sorted high to low and asks low to high. |
 | Open order | `orderId`, `side`, `priceTicks`, and remaining `quantity` for an individual visitor order. |
+
+The server assigns a new `simulationId` when it creates or resets a simulation. Use the ID to identify which run a snapshot or receipt belongs to, since a fresh book starts its order IDs and event sequences from the beginning.
 
 `snapshotJson()` queries the engine for both sides, then `depthJson()` combines adjacent orders at the same price. The two seeded orders count toward depth while they rest. Open orders list the visitor's remaining orders. `snapshotJson()` adds the recent tape independently of the open orders so a fill stays visible after its order leaves the book. [Response construction](main.cpp)
 

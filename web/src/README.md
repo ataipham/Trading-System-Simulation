@@ -41,7 +41,7 @@ The React page lets a visitor submit simulated NVDA limit orders, inspect fills,
 2. **Submit.** `submit()` prevents the browser's default form navigation, validates a positive whole number of shares, and calls `parsePrice()` to turn the typed decimal price into integer cents. It saves the server's receipt and then refreshes the book with `readBook()`. An HTTP 400 response shows the server's validation message. A connection error distinguishes a confirmed submission whose refresh failed from a submission whose outcome is unknown.
 3. **Reset.** The top-bar button calls `reset()`. A successful response replaces the snapshot and restores the form defaults. The receipt and fill selection are cleared when the request ends. On failure the page offers Reconnect to fetch the current book before continuing.
 
-The connection label reflects the latest handshake or request outcome. The page loads fresh data on connect, submit and reset. [Action handlers](main.tsx)
+The connection label reflects the latest handshake or request outcome. The page loads fresh data on connect, submit and reset. If the snapshot's simulation ID changes, the page clears the selected fill. The page also clears receipts for a different simulation once it has a fresh snapshot. [Action handlers](main.tsx)
 
 ## Formatting and visible panels
 
