@@ -5,6 +5,7 @@
 #include "../examples/SweepScenario.h"
 
 #include <stdexcept>
+#include <utility>
 
 using std::queue;
 
@@ -362,6 +363,40 @@ TEST_F(BookTest, CancellingTheMiddleOrderPreservesPriceLevelFifo) {
     ASSERT_EQ(resting.size(), 1);
     EXPECT_EQ(resting.front().get_id(), last.orderId);
     EXPECT_EQ(resting.front().get_quantity(), 5);
+}
+
+TEST_F(BookTest, CancelsAfterPriceLevelsMove) {
+    const auto original = book.submitLimitOrder(OrderType::Sell, 10'000, 10);
+    for (PriceTicks price = 9'999; price >= 9'950; --price) {
+        static_cast<void>(book.submitLimitOrder(OrderType::Sell, price, 1));
+    }
+
+    const auto buy = book.submitLimitOrder(OrderType::Buy, 10'000, 54);
+    ASSERT_EQ(buy.fills.size(), 51);
+    EXPECT_EQ(buy.fills.back().restingOrderId, original.orderId);
+    EXPECT_FALSE(book.cancelOrder(buy.fills.front().restingOrderId).has_value());
+    EXPECT_EQ(book.cancelOrder(original.orderId),
+              (CancellationReceipt{original.orderId, 6, buy.finalSequence + 1}));
+    EXPECT_TRUE(book.getRestingOrders(OrderType::Sell).empty());
+}
+
+TEST_F(BookTest, CopyingAndMovingKeepsOrderIndexesIndependent) {
+    const auto bid = book.submitLimitOrder(OrderType::Buy, 9'900, 10);
+    Book copy = book;
+    Book assigned;
+    const auto previous = assigned.submitLimitOrder(OrderType::Sell, 9'800, 1);
+    ASSERT_EQ(previous.orderId, bid.orderId);
+    assigned = book;
+    Book moved = std::move(assigned);
+
+    const CancellationReceipt expected{bid.orderId, 10, bid.finalSequence + 1};
+    EXPECT_EQ(copy.cancelOrder(bid.orderId), expected);
+    EXPECT_EQ(moved.cancelOrder(bid.orderId), expected);
+    EXPECT_EQ(book.cancelOrder(bid.orderId), expected);
+    EXPECT_TRUE(copy.getRestingOrders(OrderType::Buy).empty());
+    EXPECT_TRUE(moved.getRestingOrders(OrderType::Buy).empty());
+    EXPECT_TRUE(moved.getRestingOrders(OrderType::Sell).empty());
+    EXPECT_TRUE(book.getRestingOrders(OrderType::Buy).empty());
 }
 
 TEST_F(BookTest, GetRestingOrdersNonExistentPrice) {
