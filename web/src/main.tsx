@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ApiError, placeOrder, readBook, resetSession, startSession } from './api'
@@ -14,7 +14,7 @@ const defaultQuantity = '25'
  * @param ticks Price in cents.
  * @returns Formatted dollar amount, such as $99.05.
  */
-function dollars(ticks: number) {
+function dollars(ticks: number | bigint) {
   const cents = BigInt(ticks)
   return '$' + number.format(cents / 100n) + '.' + String(cents % 100n).padStart(2, '0')
 }
@@ -32,24 +32,55 @@ function parsePrice(value: string) {
   return ticks > 0n && ticks <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(ticks) : null
 }
 
+/** Parses the ticket quantity within the engine's supported integer range. */
+function parseQuantity(value: string) {
+  const shares = Number(value)
+  return /^\d+$/.test(value.trim()) && Number.isInteger(shares) && shares >= 1 && shares <= 2_147_483_647
+    ? shares
+    : null
+}
+
 /**
  * Renders one side of the book with bars scaled by resting quantity.
- * @param props Side, ordered price levels, and maximum quantity across both sides.
+ * @param props Side, price levels, shared scale, and the optional action for selecting a price.
  * @returns Bid or ask depth table.
  */
-function Depth({ side, levels, max }: { side: Side; levels: PriceLevel[]; max: number }) {
-  const title = side === 'buy' ? 'Bids' : 'Asks'
+function Depth({ side, levels, max, onPrice }: {
+  side: Side
+  levels: PriceLevel[]
+  max: number
+  onPrice?: (priceTicks: number) => void
+}) {
+  const isBid = side === 'buy'
+  const title = isBid ? 'Bids' : 'Asks'
+  const ticketSide = isBid ? 'sell' : 'buy'
+
   return (
     <div className={`depth ${side}`}>
-      <div className="depth-title"><span className="depth-dot" />{title}</div>
+      <h3 className="depth-title">{title}</h3>
       <table aria-label={title}>
-        <thead><tr><th scope="col">Price (USD)</th><th scope="col">Shares</th></tr></thead>
+        <thead>
+          <tr>{(isBid ? ['Shares', 'Price'] : ['Price', 'Shares']).map(label => (
+            <th scope="col" key={label} className={`depth-${label.toLowerCase()}`}>{label}</th>
+          ))}</tr>
+        </thead>
         <tbody>
-          {levels.map(({ priceTicks, quantity }) => (
-            <tr key={priceTicks} style={{ backgroundSize: `${quantity / max * 100}% 100%` }}>
-              <td>{dollars(priceTicks)}</td><td>{number.format(quantity)}</td>
-            </tr>
-          ))}
+          {levels.map(({ priceTicks, quantity }) => {
+            const price = dollars(priceTicks)
+            const priceCell = (
+              <td className="depth-price">
+                <button type="button" className="depth-price-button" disabled={!onPrice}
+                  aria-label={`Set ${ticketSide} limit to ${price}`}
+                  onClick={() => onPrice?.(priceTicks)}>{price}</button>
+              </td>
+            )
+            const shareCell = <td className="depth-shares">{number.format(quantity)}</td>
+            return (
+              <tr className="depth-level" key={priceTicks} style={{ backgroundSize: `${quantity / max * 100}% 100%` }}>
+                {isBid ? <>{shareCell}{priceCell}</> : <>{priceCell}{shareCell}</>}
+              </tr>
+            )
+          })}
           {!levels.length && <tr><td colSpan={2} className="empty">No {title.toLowerCase()} resting.</td></tr>}
         </tbody>
       </table>
@@ -68,6 +99,7 @@ function Receipt({ receipt }: { receipt: OrderReceipt }) {
   const filled = BigInt(receipt.filledQuantity)
   const totalCents = receipt.fills.reduce((total, fill) => total + BigInt(fill.priceTicks) * BigInt(fill.quantity), 0n)
   const average = filled > 0n ? Number((totalCents + filled / 2n) / filled) : null
+  const filledPercent = receipt.filledQuantity / (receipt.filledQuantity + receipt.remainingQuantity) * 100
 
   return (
     <section className="receipt" aria-label="Order receipt" aria-live="polite">
@@ -75,11 +107,12 @@ function Receipt({ receipt }: { receipt: OrderReceipt }) {
         <strong>Order #{receipt.orderId}</strong>
         <span>{statusNames[receipt.status]}</span>
       </div>
-      <div className="receipt-amounts">
-        <span><b>{number.format(receipt.filledQuantity)}</b> filled</span>
-        {average !== null && <span><b>{dollars(average)}</b> avg.</span>}
-        <span><b>{number.format(receipt.remainingQuantity)}</b> open</span>
-      </div>
+      <div className="fill-progress" aria-hidden="true"><span style={{ width: `${filledPercent}%` }} /></div>
+      <dl className="receipt-amounts">
+        <div><dt>Filled</dt><dd>{number.format(receipt.filledQuantity)} sh.</dd></div>
+        <div><dt>Avg. fill price</dt><dd>{average === null ? '—' : dollars(average)}</dd></div>
+        <div><dt>Open</dt><dd>{number.format(receipt.remainingQuantity)} sh.</dd></div>
+      </dl>
     </section>
   )
 }
@@ -97,27 +130,34 @@ function TradeTape({ fills, selection, onSelect }: {
   const selected = fills.find(fill => fill.sequence === selection)
 
   return (
-    <section className="panel lower-panel">
-      <div className="panel-title"><h2>Recent fills</h2><span>Last 50</span></div>
-      <table aria-label="Recent fills">
+    <section className="panel">
+      <div className="panel-title"><h2>Recent fills</h2></div>
+      <table className="activity-table" aria-label="Recent fills">
         <thead><tr><th scope="col">Fill</th><th scope="col">Price (USD)</th><th scope="col">Shares</th></tr></thead>
         <tbody>
           {[...fills].reverse().map(fill => (
-            <tr key={fill.sequence} className={selected === fill ? 'selected' : undefined}>
-              <td><button className="fill-link" aria-pressed={selected === fill}
-                onClick={() => onSelect(selected === fill ? null : fill.sequence)}>#{fill.sequence}</button></td>
-              <td>{dollars(fill.priceTicks)}</td><td>{number.format(fill.quantity)}</td>
-            </tr>
+            <Fragment key={fill.sequence}>
+              <tr className={selected === fill ? 'selected' : undefined}>
+                <td><button type="button" className="fill-link" aria-expanded={selected === fill}
+                  aria-label={`Fill ${fill.sequence} details`}
+                  onClick={() => onSelect(selected === fill ? null : fill.sequence)}>#{fill.sequence}</button></td>
+                <td>{dollars(fill.priceTicks)}</td><td>{number.format(fill.quantity)}</td>
+              </tr>
+              {selected === fill && (
+                <tr className="fill-detail-row">
+                  <td colSpan={3}>
+                    <dl className="fill-detail" aria-label={`Fill ${fill.sequence} details`}>
+                      <div><dt>Incoming order</dt><dd>#{fill.incomingOrderId}</dd></div>
+                      <div><dt>Resting order</dt><dd>#{fill.restingOrderId}</dd></div>
+                    </dl>
+                  </td>
+                </tr>
+              )}
+            </Fragment>
           ))}
           {!fills.length && <tr><td colSpan={3} className="empty">No trades in this session yet.</td></tr>}
         </tbody>
       </table>
-      {selected && (
-        <dl className="fill-detail" aria-label={`Fill ${selected.sequence} details`}>
-          <div><dt>Incoming order</dt><dd>#{selected.incomingOrderId}</dd></div>
-          <div><dt>Resting order</dt><dd>#{selected.restingOrderId}</dd></div>
-        </dl>
-      )}
     </section>
   )
 }
@@ -134,7 +174,20 @@ function TradingLab() {
   const [error, setError] = useState('')
   // Submit and reset both mutate the same session.
   const [pending, setPending] = useState<'order' | 'reset' | null>(null)
+  const ticketTitle = useRef<HTMLHeadingElement>(null)
   const busy = pending !== null
+  const ticketReady = connection === 'ready' && !busy
+  const ticks = parsePrice(price)
+  const shares = parseQuantity(quantity)
+  const limitValue = ticks === null || shares === null ? null : BigInt(ticks) * BigInt(shares)
+
+  /** Drafts an order on the opposite side at the selected price. */
+  function applyBookPrice(bookSide: Side, priceTicks: number) {
+    setSide(bookSide === 'buy' ? 'sell' : 'buy')
+    setPrice(dollars(priceTicks).slice(1).replaceAll(',', ''))
+    setError('')
+    ticketTitle.current?.focus()
+  }
 
   /** Applies a snapshot and discards selections and receipts from a replaced simulation. */
   function applySnapshot(next: Snapshot) {
@@ -194,13 +247,11 @@ function TradingLab() {
     if (connection !== 'ready' || busy) return
 
     setError('')
-    const ticks = parsePrice(price)
     if (ticks === null) {
       setError('Enter a positive price with no more than two decimal places.')
       return
     }
-    const shares = Number(quantity)
-    if (!/^\d+$/.test(quantity.trim()) || !Number.isInteger(shares) || shares < 1 || shares > 2_147_483_647) {
+    if (shares === null) {
       setError('Enter a positive whole number of shares.')
       return
     }
@@ -241,32 +292,37 @@ function TradingLab() {
           <div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>Trading Lab</div>
           <div className="topbar-actions">
             <div className={`connection ${connection}`} role="status">{connectionLabel}</div>
-            <button className="reset-button" type="button" disabled={connection !== 'ready' || busy}
+            <button className="secondary-button" type="button" disabled={!ticketReady}
               onClick={() => void reset()}>{pending === 'reset' ? 'Resetting…' : 'Reset simulation'}</button>
           </div>
         </div>
       </header>
       <main>
-        <div className="market-header">
-          <div className="instrument">
-            <span className="ticker-mark" aria-hidden="true">N</span>
-            <div><h1>NVDA</h1><p>NVIDIA · Limit order book</p></div>
-          </div>
-          <dl className="quotes">
-            <div><dt>Best bid</dt><dd className="buy-text">{bestBid === undefined ? '—' : dollars(bestBid)}</dd></div>
-            <div><dt>Best ask</dt><dd className="sell-text">{bestAsk === undefined ? '—' : dollars(bestAsk)}</dd></div>
-            <div><dt>Spread</dt><dd>{bestBid === undefined || bestAsk === undefined ? '—' : dollars(bestAsk - bestBid)}</dd></div>
-          </dl>
+        <div className="instrument">
+          <h1>NVDA</h1>
+          <p>NVIDIA Corporation</p>
         </div>
 
         <div className="market-grid">
           <section className="panel book-panel">
-            <div className="panel-title"><h2>Order book</h2><span>Market depth</span></div>
+            <div className="panel-title">
+              <h2>Order book</h2>
+              {snapshot && <span>{connection === 'ready' ? 'Select a price to set your limit' : 'Last received snapshot'}</span>}
+            </div>
             {snapshot ? (
-              <div className="depth-grid">
-                <Depth side="buy" levels={snapshot.bids} max={maxDepth} />
-                <Depth side="sell" levels={snapshot.asks} max={maxDepth} />
-              </div>
+              <>
+                <dl className="quotes">
+                  <div><dt>Best bid</dt><dd className="buy-text">{bestBid === undefined ? '—' : dollars(bestBid)}</dd></div>
+                  <div><dt>Spread</dt><dd>{bestBid === undefined || bestAsk === undefined ? '—' : dollars(bestAsk - bestBid)}</dd></div>
+                  <div><dt>Best ask</dt><dd className="sell-text">{bestAsk === undefined ? '—' : dollars(bestAsk)}</dd></div>
+                </dl>
+                <div className="depth-grid">
+                  <Depth side="buy" levels={snapshot.bids} max={maxDepth}
+                    onPrice={ticketReady ? priceTicks => applyBookPrice('buy', priceTicks) : undefined} />
+                  <Depth side="sell" levels={snapshot.asks} max={maxDepth}
+                    onPrice={ticketReady ? priceTicks => applyBookPrice('sell', priceTicks) : undefined} />
+                </div>
+              </>
             ) : (
               <p className="book-status" role="status">
                 {connection === 'offline' ? 'Book unavailable.' : 'Loading book…'}
@@ -275,7 +331,7 @@ function TradingLab() {
           </section>
 
           <section className="panel ticket">
-            <div className="panel-title"><h2>Order ticket</h2><span>Limit</span></div>
+            <div className="panel-title"><h2 ref={ticketTitle} tabIndex={-1}>Order ticket</h2><span>Limit order</span></div>
             <form onSubmit={submit}>
               <fieldset disabled={busy}>
                 <legend className="visually-hidden">Side</legend>
@@ -284,15 +340,27 @@ function TradingLab() {
                   <label className="sell option"><input type="radio" name="side" checked={side === 'sell'} onChange={() => setSide('sell')} /><span>Sell</span></label>
                 </div>
                 <div className="ticket-fields">
-                  <label>Limit price <span>USD</span><input inputMode="decimal" value={price} maxLength={22} onChange={e => setPrice(e.target.value)} /></label>
-                  <label>Quantity <span>shares</span><input inputMode="numeric" value={quantity} maxLength={10} onChange={e => setQuantity(e.target.value)} /></label>
+                  <label>Limit price
+                    <span className="ticket-input">
+                      <span aria-hidden="true">$</span>
+                      <input inputMode="decimal" value={price} maxLength={22} onChange={e => setPrice(e.target.value)} />
+                    </span>
+                  </label>
+                  <label>Shares
+                    <span className="ticket-input">
+                      <input inputMode="numeric" value={quantity} maxLength={10} onChange={e => setQuantity(e.target.value)} />
+                    </span>
+                  </label>
                 </div>
-                <button className={`submit ${side}`} disabled={connection !== 'ready' || busy}>
+                <dl className="limit-value"><div>
+                  <dt>Limit value</dt><dd>{limitValue === null ? '—' : dollars(limitValue)}</dd>
+                </div></dl>
+                <button className={`submit ${side}`} disabled={!ticketReady}>
                   {pending === 'order' ? 'Submitting…' : side === 'buy' ? 'Place buy order' : 'Place sell order'}
                 </button>
               </fieldset>
               {error && <p className="error" role="alert">{error}</p>}
-              {connection === 'offline' && <button className="reconnect" type="button" onClick={() => void connect()}>Reconnect</button>}
+              {connection === 'offline' && <button className="secondary-button reconnect" type="button" onClick={() => void connect()}>Reconnect</button>}
             </form>
             {receipt && <Receipt receipt={receipt} />}
           </section>
@@ -301,9 +369,9 @@ function TradingLab() {
         {snapshot && (
           <div className="activity-grid">
             <TradeTape fills={snapshot.recentFills} selection={selectedFill} onSelect={setSelectedFill} />
-            <section className="panel lower-panel">
-              <div className="panel-title"><h2>Open orders</h2><span>Your orders</span></div>
-              <table aria-label="Open orders">
+            <section className="panel">
+              <div className="panel-title"><h2>Open orders</h2></div>
+              <table className="activity-table" aria-label="Open orders">
                 <thead><tr><th scope="col">Order</th><th scope="col">Side</th><th scope="col">Limit (USD)</th><th scope="col">Open</th></tr></thead>
                 <tbody>
                   {snapshot.openOrders.map(order => (
