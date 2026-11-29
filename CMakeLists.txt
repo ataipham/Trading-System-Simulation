@@ -21,13 +21,19 @@ target_include_directories(matching_engine PUBLIC src)
 add_executable(untitled2 main.cpp)
 target_link_libraries(untitled2 PRIVATE matching_engine)
 
-add_executable(order_tests test/test_order.cpp test/test_book.cpp)
+add_executable(order_tests test/test_order.cpp test/test_book.cpp test/test_reference_book.cpp)
 target_link_libraries(order_tests PRIVATE matching_engine GTest::gtest_main)
 
 # 6. Include CTest
 enable_testing()
 include(GoogleTest)
 gtest_discover_tests(order_tests)
+
+option(TRADING_LAB_BUILD_BENCHMARK "Build the vector versus map order book benchmark" OFF)
+if(TRADING_LAB_BUILD_BENCHMARK)
+    add_executable(order_benchmark benchmark/main.cpp)
+    target_link_libraries(order_benchmark PRIVATE matching_engine)
+endif()
 
 option(TRADING_LAB_BUILD_SERVER "Build the Drogon HTTP server" OFF)
 if(TRADING_LAB_BUILD_SERVER)
@@ -49,4 +55,6 @@ if(TRADING_LAB_BUILD_SERVER)
 
     add_executable(trading_lab_server server/main.cpp server/TradingSession.cpp)
     target_link_libraries(trading_lab_server PRIVATE matching_engine Drogon::Drogon)
+    install(TARGETS trading_lab_server RUNTIME DESTINATION . COMPONENT demo)
+    install(DIRECTORY web/dist/ DESTINATION web/dist COMPONENT demo)
 endif()

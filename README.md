@@ -2,6 +2,39 @@
 
 Trading Lab is a private NVDA trading simulator. The React page shows a live view of the book in your browser session. A C++ matching engine executes limit orders by price and arrival order.
 
+## Demo
+
+Follow the written walkthrough to try a buy against two sellers, cancel the remainder, and step back through the trade. [Try the first trade](#try-the-first-trade)
+
+```mermaid
+flowchart LR
+    Browser["React terminal"] -->|"HTTP commands and reads"| Queue["Drogon request queue"]
+    Queue --> Session["TradingSession"]
+    Session --> Engine["C++ order book"]
+    Session --> Journal["Command journal and receipts"]
+    Journal --> Replay["Fresh C++ order book for replay"]
+    Queue -->|"Snapshots, receipts, and replay events"| Browser
+```
+
+Use the Windows build and startup instructions below to run the site and API locally. [Build from a fresh checkout](#build-from-a-fresh-checkout) · [Health and command logs](server/README.md#health-and-command-logs)
+
+The example buy's receipt reports the two fills and the five-share remainder.
+
+```json
+{
+  "orderId": 3,
+  "status": "partiallyFilled",
+  "filledQuantity": 20,
+  "remainingQuantity": 5,
+  "acceptedSequence": 5,
+  "finalSequence": 8,
+  "fills": [
+    {"incomingOrderId": 3, "restingOrderId": 1, "priceTicks": 9901, "quantity": 10, "sequence": 6},
+    {"incomingOrderId": 3, "restingOrderId": 2, "priceTicks": 9905, "quantity": 10, "sequence": 7}
+  ]
+}
+```
+
 ## Quick start on Windows
 
 If you already built the project and have both `cmake-build-web/trading_lab_server.exe` and `web/dist/index.html`, open PowerShell in the repository root, the folder that contains this README.
@@ -48,6 +81,17 @@ Start the app in the same PowerShell window.
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
+## Package the site and API
+
+After building the frontend and server, use CMake to put the executable and static assets in one directory. Run the server from that directory so it finds the packaged assets. Keep the MSYS2 UCRT64 runtime on `PATH`.
+
+```powershell
+cmake --install cmake-build-web --prefix cmake-build-web/package --component demo
+Push-Location cmake-build-web/package
+.\trading_lab_server.exe
+Pop-Location
+```
+
 ## Try the first trade
 
 1. A new session shows two asks, 10 shares at $99.01 and 10 at $99.05.
@@ -81,6 +125,8 @@ npm.cmd --prefix web run typecheck
 
 With the server running, run `node test/test_milestone3.mjs` using Node 24 to verify retries, cancellation, isolation, and replay. Pass a base URL as the first argument for a server on another port.
 
+Run `node test/test_browser.mjs` with the server running to check the buy, cancel, and replay flow in a fresh browser profile. It runs two replay requests and compares the returned histories. The runner uses Edge on Windows and Chrome on Linux. Set `TRADING_LAB_BROWSER` to the path to a Chromium executable if needed. [CI workflow](.github/workflows/checks.yml)
+
 The console executable runs the same seeded trade as the website. To build just the console demo and C++ tests, use a separate build directory. This skips the Drogon and frontend setup.
 
 ```powershell
@@ -90,6 +136,30 @@ cmake --build cmake-build-engine --parallel 4
 .\cmake-build-engine\untitled2.exe
 ctest --test-dir cmake-build-engine --output-on-failure
 ```
+
+## Benchmark the engine
+
+```powershell
+$env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+cmake -S . -B cmake-build-benchmark -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_BENCHMARK=ON -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
+cmake --build cmake-build-benchmark --target order_benchmark --parallel 4
+.\cmake-build-benchmark\order_benchmark.exe 6000 5
+```
+
+The benchmark checks that the production book and the ordered-map alternative return the same receipts and ordered resting orders after every command. The production book stores sorted price levels in vectors and looks up open orders by ID in a hash table. The ordered-map alternative still scans for cancellations. Each workload uses seed `104729` and 6,000 timed commands. Initial orders and one warm-up pass are outside the reported results. Rates and per-command latency are sampled in separate passes. Each row shows the median across five trials.
+
+| Workload | Seeded levels per side | Orders / cancels | Book | Commands/s | Orders/s | p50 ns | p99 ns |
+| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
+| Shallow | 8 | 5,065 / 935 | Vector + ID index | 6.71M | 5.66M | 100 | 400 |
+| Shallow | 8 | 5,065 / 935 | Ordered map | 4.50M | 3.80M | 100 | 2,400 |
+| Deep | 512 | 5,065 / 935 | Vector + ID index | 4.44M | 3.74M | 200 | 700 |
+| Deep | 512 | 5,065 / 935 | Ordered map | 1.39M | 1.17M | 200 | 7,600 |
+| Cancellation-heavy | 128 | 3,338 / 2,662 | Vector + ID index | 7.63M | 4.25M | 100 | 500 |
+| Cancellation-heavy | 128 | 3,338 / 2,662 | Ordered map | 2.70M | 1.50M | 200 | 1,600 |
+
+Measured on an AMD Ryzen 7 7730U under Windows with MSYS2 GCC 16.1.0 and Release flags `-O3 -DNDEBUG`. In a run immediately before this measurement, the vector without the ID index processed 4.48M, 1.27M, and 2.64M commands per second on the shallow, deep, and cancellation-heavy workloads. The index adds an entry per open order and lets cancellations skip the scan. Removing the last order at a price still requires removing the level from the vector. The table compares the complete implementations, including their order records, allocations, and cancellation algorithms. [Benchmark source](benchmark/main.cpp)
+
+The browser measurement uses a local server and the default 25-share buy. Run `node test/test_browser.mjs http://127.0.0.1:8080 --benchmark` for click-to-visible-receipt latency. Edge 158 measured **5.10 ms p50** and **10.00 ms p99** over 40 samples after five warm-up buys. This includes the browser and HTTP path.
 
 ## Troubleshooting
 
