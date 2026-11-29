@@ -1,0 +1,66 @@
+name: Trading Lab checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libjsoncpp-dev zlib1g-dev libssl-dev libc-ares-dev
+          python3 -m venv /tmp/trading-lab-cmake
+          /tmp/trading-lab-cmake/bin/pip install cmake==4.2.3
+          echo /tmp/trading-lab-cmake/bin >> "$GITHUB_PATH"
+      - name: Build and package
+        run: |
+          npm --prefix web ci
+          npm --prefix web run build
+          cmake -S . -B cmake-build-demo -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_SERVER=ON
+          cmake --build cmake-build-demo --parallel 4
+          cmake --install cmake-build-demo --prefix cmake-build-demo/package --component demo
+      - name: Engine and TypeScript checks
+        run: |
+          ctest --test-dir cmake-build-demo --output-on-failure
+          npm --prefix web run typecheck
+      - name: API and browser walkthrough
+        run: |
+          (cd cmake-build-demo/package && exec ./trading_lab_server) > /tmp/trading-lab-server.log 2>&1 &
+          server=$!
+          trap 'kill "$server"; cat /tmp/trading-lab-server.log' EXIT
+          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8080/healthz
+          node test/test_milestone3.mjs
+          node test/test_browser.mjs
+
+  sanitizers:
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+      CXX: clang++
+      ASAN_OPTIONS: detect_leaks=1
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install CMake
+        run: |
+          python3 -m venv /tmp/trading-lab-cmake
+          /tmp/trading-lab-cmake/bin/pip install cmake==4.2.3
+          echo /tmp/trading-lab-cmake/bin >> "$GITHUB_PATH"
+      - name: Check the engine with ASan and UBSan
+        run: |
+          cmake -S . -B cmake-build-sanitizers -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all"
+          cmake --build cmake-build-sanitizers --parallel 4
+          ctest --test-dir cmake-build-sanitizers --output-on-failure
