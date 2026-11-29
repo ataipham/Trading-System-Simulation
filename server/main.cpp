@@ -6,8 +6,11 @@
 #include <drogon/drogon.h>
 #include <drogon/utils/Utilities.h>
 
+#include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -28,6 +31,19 @@ constexpr char symbol[] = "NVDA";
 constexpr char sessionKey[] = "nvdaSimulation";
 constexpr int apiVersion = 1;
 constexpr PriceTicks maxSafeJsonInteger = 9'007'199'254'740'991;
+
+// The server uses one HTTP event loop. These counters belong to that loop.
+struct ServerMetrics {
+    std::uint64_t queueDepth = 0;
+    std::uint64_t peakQueueDepth = 0;
+    std::uint64_t commands = 0;
+    std::uint64_t rejectedCommands = 0;
+    std::uint64_t processingNs = 0;
+    std::uint64_t maxProcessingNs = 0;
+};
+
+ServerMetrics metrics;
+std::filesystem::path documentRoot;
 
 /**
  * @brief Builds an API response with JSON content and caching disabled.
@@ -452,6 +468,84 @@ void readReplay(const HttpRequestPtr& request, Reply&& reply) {
     reply(jsonResponse(result));
 }
 
+/** Reports readiness of the packaged page and API. */
+void health(const HttpRequestPtr&, Reply&& reply) {
+    std::error_code error;
+    const bool ready = std::filesystem::is_regular_file(documentRoot / "index.html", error);
+    Json::Value body(Json::objectValue);
+    body["status"] = ready ? "ok" : "assetsMissing";
+    reply(jsonResponse(body, ready ? drogon::k200OK : drogon::k503ServiceUnavailable));
+}
+
+void readMetrics(const HttpRequestPtr&, Reply&& reply) {
+    Json::Value body(Json::objectValue);
+    body["queueDepth"] = Json::UInt64(metrics.queueDepth);
+    body["peakQueueDepth"] = Json::UInt64(metrics.peakQueueDepth);
+    body["commands"] = Json::UInt64(metrics.commands);
+    body["rejectedCommands"] = Json::UInt64(metrics.rejectedCommands);
+    body["totalCommandProcessingNs"] = Json::UInt64(metrics.processingNs);
+    body["maxCommandProcessingNs"] = Json::UInt64(metrics.maxProcessingNs);
+    body["streamGaps"] = Json::nullValue; // Snapshot mode has no event stream.
+    reply(jsonResponse(body));
+}
+
+void recordCommand(const HttpRequestPtr& request, const HttpResponsePtr& response,
+                   std::chrono::steady_clock::time_point start, std::uint64_t waitedNs) {
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    const auto processingNs = std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+    const auto status = response->statusCode();
+    ++metrics.commands;
+    if (status >= 400) ++metrics.rejectedCommands;
+    metrics.processingNs += processingNs;
+    metrics.maxProcessingNs = std::max(metrics.maxProcessingNs, static_cast<std::uint64_t>(processingNs));
+
+    Json::Value event(Json::objectValue);
+    event["path"] = request->path();
+    event["status"] = static_cast<int>(status);
+    event["queuedNs"] = Json::UInt64(waitedNs);
+    event["processingNs"] = Json::UInt64(processingNs);
+    if (const auto body = request->getJsonObject(); body && body->isObject()) {
+        event["requestId"] = (*body)["requestId"];
+        event["requestedSimulationId"] = (*body)["simulationId"];
+    }
+    if (const auto session = getTradingSession(request)) {
+        event["simulationId"] = session->id;
+        event["sequence"] = Json::UInt64(session->market().book().getLastSequence());
+    }
+    if (const auto body = response->getJsonObject(); body) {
+        if (body->isMember("error")) event["error"] = (*body)["error"];
+        if (body->isMember("orderId")) event["orderId"] = (*body)["orderId"];
+        if (body->isMember("finalSequence")) event["receiptSequence"] = (*body)["finalSequence"];
+        else if (body->isMember("sequence")) event["receiptSequence"] = (*body)["sequence"];
+    }
+    Json::StreamWriterBuilder writer;
+    writer["indentation"] = "";
+    std::clog << Json::writeString(writer, event) << '\n';
+}
+
+/** Queues reads and writes together so a read or reset cannot overtake a command. */
+template <void (*Handler)(const HttpRequestPtr&, Reply&&), bool observeCommand = false>
+void enqueue(const HttpRequestPtr& request, Reply&& reply) {
+    const auto queued = std::chrono::steady_clock::now();
+    ++metrics.queueDepth;
+    metrics.peakQueueDepth = std::max(metrics.peakQueueDepth, metrics.queueDepth);
+    drogon::app().getIOLoop(0)->queueInLoop([request, reply = std::move(reply), queued] {
+        --metrics.queueDepth;
+        const auto start = std::chrono::steady_clock::now();
+        const auto waited = std::chrono::duration_cast<std::chrono::nanoseconds>(start - queued).count();
+        Reply finish = [&](const HttpResponsePtr& response) {
+            if constexpr (observeCommand) recordCommand(request, response, start, waited);
+            reply(response);
+        };
+        try {
+            Handler(request, Reply{finish});
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            finish(errorResponse(drogon::k500InternalServerError, "The simulator could not process the request."));
+        }
+    });
+}
+
 /**
  * @brief Reads the local listener port from the PORT environment variable.
  * @return Configured port, or 8080 when PORT is unset.
@@ -483,18 +577,21 @@ int main(int argc, char** argv) {
     try {
         const auto port = portFromEnvironment();
         auto& app = drogon::app();
-        app.registerHandler("/api/session", &startSession, {drogon::Post});
-        app.registerHandler("/api/session/reset", &resetSession, {drogon::Post});
-        app.registerHandler("/api/book", &readBook, {drogon::Get});
-        app.registerHandler("/api/orders", &submitOrder, {drogon::Post});
-        app.registerHandler("/api/orders/cancel", &cancelOrder, {drogon::Post});
-        app.registerHandler("/api/replay", &readReplay, {drogon::Get});
+        documentRoot = argc > 1 ? argv[1] : "web/dist";
+        app.registerHandler("/healthz", &health, {drogon::Get});
+        app.registerHandler("/api/session", &enqueue<startSession>, {drogon::Post});
+        app.registerHandler("/api/session/reset", &enqueue<resetSession>, {drogon::Post});
+        app.registerHandler("/api/book", &enqueue<readBook>, {drogon::Get});
+        app.registerHandler("/api/orders", &enqueue<submitOrder, true>, {drogon::Post});
+        app.registerHandler("/api/orders/cancel", &enqueue<cancelOrder, true>, {drogon::Post});
+        app.registerHandler("/api/replay", &enqueue<readReplay>, {drogon::Get});
+        app.registerHandler("/api/metrics", &enqueue<readMetrics>, {drogon::Get});
 
         // Synchronous handlers on one event loop apply commands in dispatch order.
         app.setThreadNum(1)
             .enableSession(3600, drogon::Cookie::SameSite::kLax, "trading_lab_session")
             .setClientMaxBodySize(4096)
-            .setDocumentRoot(argc > 1 ? argv[1] : "web/dist")
+            .setDocumentRoot(documentRoot.string())
             .setHomePage("index.html")
             .addListener("127.0.0.1", port);
         std::cout << "Trading Lab listening at http://127.0.0.1:" << port << std::endl;

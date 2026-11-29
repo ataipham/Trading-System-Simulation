@@ -8,7 +8,7 @@ CMake creates `trading_lab_server` when configured with `TRADING_LAB_BUILD_SERVE
 
 ## Session state
 
-Each active browser session holds a `TradingSession` with a versioned scenario, a market, an ordered journal, and a receipt cache. The market tracks the book, the two seeded sellers, up to 50 recent fills, the total trade count, and the visitor's net position. Drogon finds the session using the `trading_lab_session` cookie with `SameSite=Lax`. The state lives in process memory and expires after an hour of inactivity or when the server exits. Synchronous handlers apply commands in dispatch order on one event loop. [Session and market state](TradingSession.h)
+Each active browser session holds a `TradingSession` with a versioned scenario, a market, an ordered journal, and a receipt cache. The market tracks the book, the two seeded sellers, up to 50 recent fills, the total trade count, and the visitor's net position. Drogon finds the session using the `trading_lab_session` cookie with `SameSite=Lax`. The state lives in process memory and expires after an hour of inactivity or when the server exits. A single event loop queues and dispatches both reads and writes in arrival order. [Session and market state](TradingSession.h)
 
 The default `sweep` fixture seeds ten shares at $99.01 and ten at $99.05. The `fifo` fixture seeds both sellers at $99.01 in arrival order. Reset accepts an optional JSON body such as `{"scenario":"fifo"}`. An empty request keeps the active fixture. The browser sends `simulationId` to protect against stale resets and sets `onlyIfUnused` when changing the scenario automatically. A simulation with recorded commands returns `simulationHasActivity` for an automatic switch, so the browser can ask the visitor to apply the scenario. A successful reset replaces the simulation and its journal, changes its ID, and starts new engine counters. [Shared seed](../examples/SweepScenario.h)
 
@@ -24,6 +24,8 @@ Drogon passes a request pointer and a `Reply` callback to each handler. The hand
 | `POST /api/orders` | `submitOrder()` | Validates a limit order, submits it to the book, appends its fills to the tape and returns a receipt. |
 | `POST /api/orders/cancel` | `cancelOrder()` | Removes the open remainder of a visitor order by ID and returns a cancellation receipt. |
 | `GET /api/replay` | `readReplay()` | Rebuilds the scenario in a fresh engine and returns its starting snapshot and ordered events. |
+| `GET /healthz` | `health()` | Returns HTTP 200 when the server can serve the packaged entry page, or 503 when it is missing. |
+| `GET /api/metrics` | `readMetrics()` | Reports waiting API requests, order and cancellation counts, rejections, and command processing time. |
 
 Successful API calls return HTTP 200. Reset, snapshot reads and order submission require a started simulation and return HTTP 401 when one is missing. An invalid order returns HTTP 400. An order for a replaced simulation returns HTTP 409 before matching. `jsonResponse()` sets the status and `Cache-Control: no-store`. `errorResponse()` returns a JSON object with an `error` message. [HTTP handlers](main.cpp)
 
@@ -66,6 +68,24 @@ The server assigns a new `simulationId` when it creates or resets a simulation. 
 ## Replay
 
 `GET /api/replay` returns `initialSnapshot`, `initialOrders`, `events`, and `finalSequence`. An optional `simulationId` checks the displayed simulation. The optional `through` includes events through that sequence, starting at the seed snapshot's sequence. In the default walkthrough, `through=6` ends after the first fill of order #3. Events are `accepted`, `fill`, `rested`, or `cancelled`. A fill carries its change to the visitor's net position. A match between two visitor orders contributes to trade count and adds zero net shares. [Replay handler](main.cpp)
+
+## Health and command logs
+
+Call `GET /healthz` to check the packaged app. `GET /api/metrics` reports the current and peak depth of the API request queue, the total number of order and cancellation requests and rejections, and their cumulative and maximum processing time in nanoseconds. `streamGaps` is null in snapshot mode. Metrics start at zero when the process starts.
+
+The server writes one JSON line to stderr for every order or cancellation reply. To find a failed command, filter on the current `simulationId`, `sequence`, and HTTP `status` of 400 or higher. A rejected command leaves the engine sequence unchanged, so use `requestId` to distinguish multiple rejections at the same sequence. `requestedSimulationId` shows which run the browser sent, and `receiptSequence` shows the original receipt's event number when a retry reuses an earlier result. `queuedNs` measures time waiting for dispatch and `processingNs` measures handler time.
+
+From the repository root, run the built server with the MSYS2 UCRT64 runtime on `PATH`. [Windows startup](../README.md#quick-start-on-windows)
+
+```powershell
+.\cmake-build-web\trading_lab_server.exe 2> trading-lab-server.log
+# In a second window, look for a rejection around sequence 9.
+Get-Content trading-lab-server.log | Where-Object {
+    $_ -match '"sequence":9[,}]' -and $_ -match '"status":[45]\d{2}'
+}
+```
+
+You can also launch the executable from the packaged directory after building it. [Package startup](../README.md#package-the-site-and-api)
 
 ## Try the API in PowerShell
 
