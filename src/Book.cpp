@@ -6,7 +6,9 @@
 #include <algorithm>
 #include <deque>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 /**
@@ -23,6 +25,27 @@ auto findPriceLevel(auto& levels, PriceTicks price, bool descending) {
             return descending ? level.price > target : level.price < target;
         });
 }
+}
+
+Book::Book(const Book& other)
+    : nextOrderId(other.nextOrderId), nextEventSequence(other.nextEventSequence) {
+    bids.reserve(other.bids.size());
+    asks.reserve(other.asks.size());
+    openOrders.reserve(other.openOrders.size());
+    for (const auto* levels : {&other.bids, &other.asks}) {
+        for (const auto& level : *levels) {
+            for (const auto& order : *level.orders) {
+                addRestingOrder(order);
+            }
+        }
+    }
+}
+
+Book& Book::operator=(const Book& other) {
+    if (this != &other) {
+        *this = Book(other);
+    }
+    return *this;
 }
 
 ExecutionReceipt Book::submitLimitOrder(OrderType type, PriceTicks price, int quantity) {
@@ -60,7 +83,7 @@ ExecutionReceipt Book::placeOrder(Order& order) {
         if (receipt.remainingQuantity == 0 || (isBuy ? level.price > limit : level.price < limit)) {
             break;
         }
-        for (const auto& resting : level.orders) {
+        for (const auto& resting : *level.orders) {
             const int quantity = std::min(receipt.remainingQuantity, resting.get_quantity());
             receipt.fills.push_back({
                 receipt.orderId, resting.get_id(), level.price, quantity, ++receipt.finalSequence,
@@ -89,10 +112,12 @@ ExecutionReceipt Book::placeOrder(Order& order) {
     // Apply the recorded fills in the same order as the first pass.
     auto level = opposite.begin();
     for (const auto& fill : receipt.fills) {
-        auto& resting = level->orders.front();
+        auto& orders = *level->orders;
+        auto& resting = orders.front();
         if (resting.get_quantity() == fill.quantity) {
-            level->orders.pop_front();
-            if (level->orders.empty()) {
+            openOrders.erase(resting.get_id());
+            orders.pop_front();
+            if (orders.empty()) {
                 ++level;
             }
         } else {
@@ -109,23 +134,24 @@ ExecutionReceipt Book::placeOrder(Order& order) {
 }
 
 std::optional<CancellationReceipt> Book::cancelOrder(OrderId id) {
-    for (auto* side : {&bids, &asks}) {
-        for (auto level = side->begin(); level != side->end(); ++level) {
-            const auto order = std::find_if(level->orders.begin(), level->orders.end(),
-                [id](const Order& resting) { return resting.get_id() == id; });
-            if (order == level->orders.end()) {
-                continue;
-            }
-
-            const int quantity = order->get_quantity();
-            level->orders.erase(order);
-            if (level->orders.empty()) {
-                side->erase(level);
-            }
-            return CancellationReceipt{id, quantity, nextEventSequence++};
-        }
+    const auto entry = openOrders.find(id);
+    if (entry == openOrders.end()) {
+        return std::nullopt;
     }
-    return std::nullopt;
+
+    const auto& [queue, order] = entry->second;
+    const int quantity = order->get_quantity();
+    if (queue->size() == 1) {
+        const bool isBuy = order->get_type() == OrderType::Buy;
+        auto& levels = isBuy ? bids : asks;
+        const auto level = findPriceLevel(levels, order->get_price_ticks(), isBuy);
+        openOrders.erase(entry);
+        levels.erase(level);
+    } else {
+        queue->erase(order);
+        openOrders.erase(entry);
+    }
+    return CancellationReceipt{id, quantity, nextEventSequence++};
 }
 
 EventSequence Book::getLastSequence() const noexcept {
@@ -136,12 +162,20 @@ void Book::addRestingOrder(const Order& order) {
     const bool isBuy = order.get_type() == OrderType::Buy;
     auto& levels = isBuy ? bids : asks;
     const PriceTicks price = order.get_price_ticks();
-    const auto level = findPriceLevel(levels, price, isBuy);
-    if (level != levels.end() && level->price == price) {
-        level->orders.push_back(order);
-    } else {
-        levels.insert(level, PriceLevel{price, {order}});
+    auto level = findPriceLevel(levels, price, isBuy);
+    const auto entry = openOrders.try_emplace(order.get_id()).first;
+    try {
+        if (level != levels.end() && level->price == price) {
+            level->orders->push_back(order);
+        } else {
+            auto orders = std::make_unique<std::list<Order>>(1, order);
+            level = levels.insert(level, PriceLevel{price, std::move(orders)});
+        }
+    } catch (...) {
+        openOrders.erase(entry);
+        throw;
     }
+    entry->second = {level->orders.get(), std::prev(level->orders->end())};
 }
 
 std::queue<Order> Book::getRestingOrdersAtPrice(OrderType type, double price) const {
@@ -156,14 +190,14 @@ std::queue<Order> Book::getRestingOrdersAtTicks(OrderType type, PriceTicks price
     if (level == levels.end() || level->price != price) {
         return {};
     }
-    return std::queue<Order>(std::deque<Order>(level->orders.begin(), level->orders.end()));
+    return std::queue<Order>(std::deque<Order>(level->orders->begin(), level->orders->end()));
 }
 
 std::vector<Order> Book::getRestingOrders(OrderType type) const {
     const auto& levels = type == OrderType::Buy ? bids : asks;
     std::vector<Order> orders;
     for (const auto& level : levels) {
-        orders.insert(orders.end(), level.orders.begin(), level.orders.end());
+        orders.insert(orders.end(), level.orders->begin(), level.orders->end());
     }
     return orders;
 }

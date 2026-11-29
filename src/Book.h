@@ -9,7 +9,9 @@
 
 #include <concepts>
 #include <list>
+#include <memory>
 #include <queue>
+#include <unordered_map>
 #include <vector>
 
 /** @brief Sequence number for an acceptance, fill, or resting event in one book. */
@@ -66,6 +68,14 @@ struct CancellationReceipt {
  */
 class Book {
 public:
+    Book() = default;
+
+    /** Copies the resting orders and builds an index pointing to the new queues. */
+    Book(const Book& other);
+    Book& operator=(const Book& other);
+    Book(Book&&) noexcept = default;
+    Book& operator=(Book&&) noexcept = default;
+
     /**
      * @brief Submits a limit order using an integer tick price.
      * @param type Buy or sell side.
@@ -140,11 +150,19 @@ private:
     /** @brief FIFO list of resting orders at one tick price. */
     struct PriceLevel {
         PriceTicks price;
-        std::list<Order> orders;
+        // Keep the queue and its iterators stable as the price vector moves levels.
+        std::unique_ptr<std::list<Order>> orders;
+    };
+
+    /** @brief Queue and node containing an open order. */
+    struct OpenOrder {
+        std::list<Order>* queue = nullptr;
+        std::list<Order>::iterator order;
     };
 
     std::vector<PriceLevel> bids; // Highest price first.
     std::vector<PriceLevel> asks; // Lowest price first.
+    std::unordered_map<OrderId, OpenOrder> openOrders;
     // Order IDs also encode arrival order. The event sequence includes acceptance,
     // each fill, and a resting event when an order has remaining shares.
     OrderId nextOrderId = 1;
