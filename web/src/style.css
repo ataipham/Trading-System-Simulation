@@ -7,7 +7,7 @@
   -webkit-font-smoothing: antialiased;
 
   --body-font: "Instrument Sans", "Aptos", "Segoe UI", sans-serif;
-  --quote-font: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  --quote-font: Inter, system-ui, sans-serif;
   --desk: #10151c;
   --panel: #161d25;
   --panel-raised: #1c252e;
