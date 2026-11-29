@@ -3,12 +3,14 @@ import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { ApiError, IncompatibleServerError, readBook, readReplay, resetSession, sendCommand, startSession } from './api'
 import type { CancellationReceipt, Fill, OrderCommand, OrderReceipt, PriceLevel, ReplayEvent, ReplayHistory, Scenario, Side, Snapshot } from './api'
+import { loadPendingCommand, savePendingCommand } from './pendingCommand'
 import { replayFrame } from './replay'
 import './style.css'
 
 const number = new Intl.NumberFormat('en-US')
 const defaultPrice = '100.00'
 const defaultQuantity = '25'
+const unconfirmedAction = 'Your action could not be confirmed. Retry it to check the outcome.'
 
 /**
  * Formats an integer tick price as dollars with two decimal places.
@@ -18,6 +20,11 @@ const defaultQuantity = '25'
 function dollars(ticks: number | bigint) {
   const cents = BigInt(ticks)
   return '$' + number.format(cents / 100n) + '.' + String(cents % 100n).padStart(2, '0')
+}
+
+/** Formats a price for the order ticket without currency or grouping characters. */
+function priceInput(ticks: number) {
+  return dollars(ticks).slice(1).replaceAll(',', '')
 }
 
 /**
@@ -222,7 +229,7 @@ function TradingLab() {
   const [selectedFill, setSelectedFill] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [pending, setPending] = useState<'place' | 'cancel' | 'reset' | 'replay' | 'live' | null>(null)
-  const [retryCommand, setRetryCommand] = useState<OrderCommand | null>(null)
+  const [retryCommand, setRetryCommand] = useState(loadPendingCommand)
   const [scenario, setScenario] = useState<Scenario>('sweep')
   const [replay, setReplay] = useState<{ history: ReplayHistory; step: number } | null>(null)
   const ticketTitle = useRef<HTMLHeadingElement>(null)
@@ -239,9 +246,14 @@ function TradingLab() {
   /** Drafts an order on the opposite side at the selected price. */
   function applyBookPrice(bookSide: Side, priceTicks: number) {
     setSide(bookSide === 'buy' ? 'sell' : 'buy')
-    setPrice(dollars(priceTicks).slice(1).replaceAll(',', ''))
+    setPrice(priceInput(priceTicks))
     setError('')
     ticketTitle.current?.focus()
+  }
+
+  function rememberCommand(command: OrderCommand | null) {
+    savePendingCommand(command)
+    setRetryCommand(command)
   }
 
   /** Applies a snapshot and discards selections and receipts from a replaced simulation. */
@@ -251,7 +263,13 @@ function TradingLab() {
       setScenario(next.scenario)
     }
     setReceipt(current => current?.simulationId === next.simulationId ? current : null)
-    setRetryCommand(current => current?.simulationId === next.simulationId ? current : null)
+    if (retryCommand && retryCommand.simulationId !== next.simulationId) {
+      rememberCommand(null)
+    } else if (!snapshot && retryCommand?.kind === 'place') {
+      setSide(retryCommand.side)
+      setPrice(priceInput(retryCommand.priceTicks))
+      setQuantity(String(retryCommand.quantity))
+    }
     setSnapshot(next)
   }
 
@@ -260,7 +278,9 @@ function TradingLab() {
     setConnection('connecting')
     setError('')
     try {
-      applySnapshot(await startSession())
+      const next = await startSession()
+      applySnapshot(next)
+      if (retryCommand?.simulationId === next.simulationId) setError(unconfirmedAction)
       setConnection('ready')
     } catch (failure) {
       setConnection('offline')
@@ -357,26 +377,28 @@ function TradingLab() {
     if (busy || replay) return
     setPending(command.kind)
     setError('')
-    setRetryCommand(null)
+    rememberCommand(command)
     setReceipt(null)
     let accepted = false
     try {
       setReceipt(await sendCommand(command))
       accepted = true
+      rememberCommand(null)
       applySnapshot(await readBook())
       setConnection('ready')
     } catch (failure) {
       if (!accepted && failure instanceof ApiError && (failure.code === 'simulationChanged' || failure.status === 404)) {
+        rememberCommand(null)
         await refreshAfterRejection(failure.message)
-      } else if (!accepted && failure instanceof ApiError && failure.status < 500) {
+      } else if (!accepted && failure instanceof ApiError && failure.status < 500 && failure.status !== 408) {
+        rememberCommand(null)
         setConnection(failure.status === 401 ? 'offline' : 'ready')
         setError(failure.message)
       } else {
         setConnection('offline')
-        if (!accepted) setRetryCommand(command)
         setError(accepted
           ? 'Your action was accepted. Reconnect to refresh the book.'
-          : 'Your action could not be confirmed. Retry it to check the outcome.')
+          : unconfirmedAction)
       }
     } finally {
       setPending(null)
@@ -520,8 +542,8 @@ function TradingLab() {
                 </button>
               </fieldset>
               {error && <p className="error" role="alert">{error}</p>}
-              {retryCommand && !replay && <button className="secondary-button reconnect" type="button"
-                disabled={busy || connection === 'connecting'}
+              {retryCommand && retryCommand.simulationId === snapshot?.simulationId && !replay && !busy && <button className="secondary-button reconnect" type="button"
+                disabled={connection === 'connecting'}
                 onClick={() => void executeCommand(retryCommand)}>Retry {retryCommand.kind === 'place' ? 'order' : 'cancellation'}</button>}
               {connection === 'offline' && <button className="secondary-button reconnect" type="button" disabled={busy}
                 onClick={() => void connect()}>Reconnect</button>}
