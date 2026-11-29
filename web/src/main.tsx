@@ -239,12 +239,12 @@ function TradingLab() {
   }
 
   /**
-   * Validates the order ticket, submits it, and refreshes the book after acceptance.
+   * Submits against the displayed simulation and refreshes after acceptance or a reset conflict.
    * @param event Form submission event whose default navigation is prevented.
    */
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (connection !== 'ready' || busy) return
+    if (!snapshot || !ticketReady) return
 
     setError('')
     if (ticks === null) {
@@ -260,12 +260,20 @@ function TradingLab() {
     setReceipt(null)
     let accepted = false
     try {
-      setReceipt(await placeOrder(side, ticks, shares))
+      setReceipt(await placeOrder(snapshot.simulationId, side, ticks, shares))
       // A failed snapshot request can follow a successful order submission.
       accepted = true
       applySnapshot(await readBook())
     } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 400 && !accepted) {
+      if (!accepted && failure instanceof ApiError && failure.status === 409) {
+        try {
+          applySnapshot(await readBook())
+          setError(failure.message)
+        } catch {
+          setConnection('offline')
+          setError('The simulation changed. Reconnect to review the book before submitting again.')
+        }
+      } else if (!accepted && failure instanceof ApiError && failure.status === 400) {
         setError(failure.message)
       } else {
         setConnection('offline')

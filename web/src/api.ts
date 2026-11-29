@@ -125,16 +125,18 @@ export const readBook = () => request<Snapshot>('/api/book')
 
 /**
  * Submits an NVDA limit order with POST /api/orders and a new request ID.
+ * @param simulationId ID of the simulation displayed in the ticket's book snapshot.
  * @param side Buy or sell side.
  * @param priceTicks Positive whole-cent limit price.
  * @param quantity Positive whole number of shares.
  * @returns Receipt for this submission. Call readBook to get the updated snapshot.
- * @throws {ApiError} With status 400 for invalid input or 401 for a missing simulation.
+ * @throws {ApiError} With status 400 for invalid input, 401 for a missing simulation,
+ * or 409 if the simulation has been replaced.
  */
-export function placeOrder(side: Side, priceTicks: number, quantity: number) {
+export function placeOrder(simulationId: string, side: Side, priceTicks: number, quantity: number) {
   return request<OrderReceipt>('/api/orders', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ requestId: crypto.randomUUID(), symbol: 'NVDA', side, priceTicks, quantity }),
+    body: JSON.stringify({ simulationId, requestId: crypto.randomUUID(), symbol: 'NVDA', side, priceTicks, quantity }),
   })
 }

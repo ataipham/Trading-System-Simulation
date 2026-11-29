@@ -23,14 +23,15 @@ Drogon passes a request pointer and a `Reply` callback to each handler. The hand
 | `GET /api/book` | `readBook()` | Returns the current snapshot for the session. |
 | `POST /api/orders` | `submitOrder()` | Validates a limit order, submits it to the book, appends its fills to the tape and returns a receipt. |
 
-Successful API calls return HTTP 200. Reset, snapshot reads and order submission require a started simulation and return HTTP 401 when one is missing. An invalid order returns HTTP 400. `jsonResponse()` sets the status and `Cache-Control: no-store`. `errorResponse()` returns a JSON object with an `error` message. [HTTP handlers](main.cpp)
+Successful API calls return HTTP 200. Reset, snapshot reads and order submission require a started simulation and return HTTP 401 when one is missing. An invalid order returns HTTP 400. An order for a replaced simulation returns HTTP 409 before matching. `jsonResponse()` sets the status and `Cache-Control: no-store`. `errorResponse()` returns a JSON object with an `error` message. [HTTP handlers](main.cpp)
 
 ### Order input
 
-Send a JSON object with `Content-Type: application/json` to `POST /api/orders`.
+Send a JSON object with `Content-Type: application/json` to `POST /api/orders`. Copy `simulationId` from the snapshot you used to prepare the order. On HTTP 409, read the current book and review the order against it before resubmitting.
 
 ```json
 {
+  "simulationId": "<simulationId from your snapshot>",
   "requestId": "demo-buy",
   "symbol": "NVDA",
   "side": "buy",
@@ -63,9 +64,10 @@ With the server running on port 8080, this example starts a fresh test session i
 
 ```powershell
 $base = 'http://127.0.0.1:8080'
-Invoke-RestMethod -Uri "$base/api/session" -Method Post -SessionVariable lab
+$snapshot = Invoke-RestMethod -Uri "$base/api/session" -Method Post -SessionVariable lab
 
 $order = @{
+    simulationId = $snapshot.simulationId
     requestId = 'demo-buy'
     symbol = 'NVDA'
     side = 'buy'

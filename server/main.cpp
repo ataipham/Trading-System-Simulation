@@ -245,11 +245,11 @@ bool isInteger(const Json::Value& value) {
 /**
  * @brief Handles POST /api/orders by validating and submitting one limit order.
  *
- * The JSON body contains requestId, symbol, side, priceTicks, and quantity.
- * The request ID is echoed for correlation. Each valid request submits an order.
+ * The JSON body contains simulationId, requestId, symbol, side, priceTicks, and quantity.
+ * The simulation ID must match the session's current book. The request ID is echoed for correlation.
  * @param request Incoming request for the active session with an NVDA order body.
- * @param reply Receives HTTP 200 with the receipt, 400 for invalid input, or 401
- *              if no simulation exists.
+ * @param reply Receives HTTP 200 with the receipt, 400 for invalid input, 401
+ *              if no simulation exists, or 409 if the simulation was replaced.
  */
 void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
     const auto simulation = getSimulation(request);
@@ -263,10 +263,15 @@ void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
         reply(errorResponse(drogon::k400BadRequest, "Send the order as a JSON object."));
         return;
     }
+    const auto& simulationId = (*body)["simulationId"];
     const auto& requestId = (*body)["requestId"];
     const auto& side = (*body)["side"];
     const auto& price = (*body)["priceTicks"];
     const auto& quantity = (*body)["quantity"];
+    if (!simulationId.isString() || simulationId.asString().empty()) {
+        reply(errorResponse(drogon::k400BadRequest, "Provide the simulationId from your book snapshot."));
+        return;
+    }
     if (!requestId.isString() || requestId.asString().empty() || requestId.asString().size() > 100) {
         reply(errorResponse(drogon::k400BadRequest, "Provide a requestId of 1 to 100 characters."));
         return;
@@ -281,6 +286,11 @@ void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
     }
     if (!isInteger(quantity) || !quantity.isInt() || quantity.asInt() <= 0) {
         reply(errorResponse(drogon::k400BadRequest, "Enter a positive whole number of shares."));
+        return;
+    }
+
+    if (simulationId.asString() != simulation->id) {
+        reply(errorResponse(drogon::k409Conflict, "The simulation changed. Review the updated book before submitting again."));
         return;
     }
 
