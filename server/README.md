@@ -8,9 +8,9 @@ CMake creates `trading_lab_server` when configured with `TRADING_LAB_BUILD_SERVE
 
 ## Session state
 
-Each active session holds a `Simulation` with one `Book`, the IDs of the two seeded sellers, and a deque containing up to 50 recent fills. Drogon uses the `trading_lab_session` cookie to find the session, and `getSimulation()` retrieves its simulation object. The cookie uses `SameSite=Lax`. The book and fills live in process memory and expire after an hour of inactivity or when the server exits. Requests that reach the same session share its book. The server dispatches synchronous handlers on one event loop so mutations are applied in dispatch order. [Implementation](main.cpp)
+Each active browser session holds a `TradingSession` with a versioned scenario, a market, an ordered journal, and a receipt cache. The market tracks the book, the two seeded sellers, up to 50 recent fills, the total trade count, and the visitor's net position. Drogon finds the session using the `trading_lab_session` cookie with `SameSite=Lax`. The state lives in process memory and expires after an hour of inactivity or when the server exits. Synchronous handlers apply commands in dispatch order on one event loop. [Session and market state](TradingSession.h)
 
-Starting or resetting a simulation seeds ten shares at $99.01 and ten at $99.05, using the same fixture as the console demo. `resetSession()` prepares the fresh simulation and its response, then replaces the current session's stored simulation. That clears the old orders and fills and restarts the book's ID and event counters. The session cookie can keep identifying the same session after reset. [Shared seed](../examples/SweepScenario.h)
+The default `sweep` fixture seeds ten shares at $99.01 and ten at $99.05. The `fifo` fixture seeds both sellers at $99.01 in arrival order. Reset accepts an optional JSON body such as `{"scenario":"fifo"}`. An empty request keeps the active fixture. Reset replaces the simulation and its journal, changes its ID, and starts new engine counters. [Shared seed](../examples/SweepScenario.h)
 
 ## HTTP API
 
@@ -22,12 +22,14 @@ Drogon passes a request pointer and a `Reply` callback to each handler. The hand
 | `POST /api/session/reset` | `resetSession()` | Replaces the current simulation and returns a fresh seeded snapshot. |
 | `GET /api/book` | `readBook()` | Returns the current snapshot for the session. |
 | `POST /api/orders` | `submitOrder()` | Validates a limit order, submits it to the book, appends its fills to the tape and returns a receipt. |
+| `POST /api/orders/cancel` | `cancelOrder()` | Removes the open remainder of a visitor order by ID and returns a cancellation receipt. |
+| `GET /api/replay` | `readReplay()` | Rebuilds the scenario in a fresh engine and returns its starting snapshot and ordered events. |
 
 Successful API calls return HTTP 200. Reset, snapshot reads and order submission require a started simulation and return HTTP 401 when one is missing. An invalid order returns HTTP 400. An order for a replaced simulation returns HTTP 409 before matching. `jsonResponse()` sets the status and `Cache-Control: no-store`. `errorResponse()` returns a JSON object with an `error` message. [HTTP handlers](main.cpp)
 
 ### Order input
 
-Send a JSON object with `Content-Type: application/json` to `POST /api/orders`. Copy `simulationId` from the snapshot you used to prepare the order. On HTTP 409, read the current book and review the order against it before resubmitting.
+Send a JSON object with `Content-Type: application/json` to `POST /api/orders`. Copy `simulationId` from the snapshot you used to prepare the order. If the server reports `simulationChanged`, read the current book and review the order against it before resubmitting.
 
 ```json
 {
@@ -40,7 +42,9 @@ Send a JSON object with `Content-Type: application/json` to `POST /api/orders`. 
 }
 ```
 
-The server accepts `NVDA`, sides `buy` and `sell`, and a nonempty request ID up to 100 bytes. `priceTicks` and `quantity` must be positive JSON integers. The maximum price is the largest safe JavaScript integer, 9,007,199,254,740,991, and quantity must fit a signed C++ `int`. `isInteger()` checks the parsed JSON type before the numeric conversion. Each valid submission enters the matcher as a new order, including a submission with a repeated request ID. The ID is echoed for correlation with the response. [Validation and submission](main.cpp)
+The server accepts `NVDA`, sides `buy` and `sell`, and a nonempty request ID up to 100 bytes. `priceTicks` and `quantity` must be positive JSON integers. The maximum price is 9,007,199,254,740,991 and quantity must fit a signed C++ `int`. A cancellation sends `simulationId`, `requestId`, and a positive integer `orderId`. It returns the cancelled quantity and its event sequence. A seeded, missing, or fully filled order returns HTTP 404. [Validation and submission](main.cpp)
+
+Keep the request ID and command fields when retrying an order or cancellation. Within the same simulation, a matching retry returns the original outcome. Reusing the ID for different order fields or a different command type returns HTTP 409 with `code: "requestIdConflict"`. A replaced simulation returns HTTP 409 with `code: "simulationChanged"`. [Receipt cache](TradingSession.cpp)
 
 ### Receipt and snapshot
 
@@ -49,14 +53,19 @@ The server accepts `NVDA`, sides `buy` and `sell`, and a nonempty request ID up 
 | JSON shape | Fields and order |
 | --- | --- |
 | Receipt | `simulationId`, `requestId`, `orderId`, `status`, `filledQuantity`, `remainingQuantity`, `acceptedSequence`, `finalSequence`, and `fills` in execution order. |
+| Cancellation | `simulationId`, `requestId`, `orderId`, `cancelledQuantity`, and `sequence`. |
 | Fill | `incomingOrderId`, `restingOrderId`, `priceTicks`, `quantity`, and `sequence`. Order IDs identify the two orders, and sequence identifies the match event within the current book. |
-| Snapshot | `simulationId`, `symbol`, `bids`, `asks`, `openOrders`, and `recentFills` in chronological order. |
+| Snapshot | `simulationId`, `symbol`, `scenario`, `scenarioVersion`, `sequence`, `position`, `tradeCount`, `bids`, `asks`, `openOrders`, and `recentFills` in chronological order. |
 | Book level | `priceTicks` and the total `quantity` resting at that price. Bids are sorted high to low and asks low to high. |
 | Open order | `orderId`, `side`, `priceTicks`, and remaining `quantity` for an individual visitor order. |
 
 The server assigns a new `simulationId` when it creates or resets a simulation. Use the ID to identify which run a snapshot or receipt belongs to, since a fresh book starts its order IDs and event sequences from the beginning.
 
 `snapshotJson()` queries the engine for both sides, then `depthJson()` combines adjacent orders at the same price. The two seeded orders count toward depth while they rest. Open orders list the visitor's remaining orders. `snapshotJson()` adds the recent tape independently of the open orders so a fill stays visible after its order leaves the book. [Response construction](main.cpp)
+
+## Replay
+
+`GET /api/replay` returns `initialSnapshot`, `initialOrders`, `events`, and `finalSequence`. An optional `simulationId` checks the displayed simulation. The optional `through` includes events through that sequence, starting at the seed snapshot's sequence. In the default walkthrough, `through=6` ends after the first fill of order #3. Events are `accepted`, `fill`, `rested`, or `cancelled`. A fill carries its change to the visitor's net position. A match between two visitor orders contributes to trade count and adds zero net shares. [Replay handler](main.cpp)
 
 ## Try the API in PowerShell
 

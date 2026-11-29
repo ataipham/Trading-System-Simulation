@@ -1,5 +1,6 @@
 /** Side of an NVDA limit order. */
 export type Side = 'buy' | 'sell'
+export type Scenario = 'sweep' | 'fifo'
 
 /** One match at the resting order's price, as returned by the server. */
 export interface Fill {
@@ -42,6 +43,11 @@ export interface Snapshot {
   /** ID of the current simulation. Resetting the book assigns a new ID. */
   simulationId: string
   symbol: 'NVDA'
+  scenario: Scenario
+  scenarioVersion: number
+  sequence: number
+  position: number
+  tradeCount: number
   bids: PriceLevel[]
   asks: PriceLevel[]
   /** Individual open orders submitted by the visitor. */
@@ -72,13 +78,43 @@ export interface OrderReceipt {
   fills: Fill[]
 }
 
+export interface CancellationReceipt {
+  simulationId: string
+  requestId: string
+  orderId: number
+  cancelledQuantity: number
+  sequence: number
+}
+
+/** Keep the complete command and its ID together until the server confirms the outcome. */
+export type OrderCommand = {
+  simulationId: string
+  requestId: string
+} & (
+  | { kind: 'place'; side: Side; priceTicks: number; quantity: number }
+  | { kind: 'cancel'; orderId: number }
+)
+
+export type ReplayEvent =
+  | { type: 'accepted' | 'rested'; sequence: number; order: OpenOrder }
+  | { type: 'fill'; sequence: number; fill: Fill & { positionChange: number } }
+  | { type: 'cancelled'; sequence: number; cancellation: Pick<CancellationReceipt, 'orderId' | 'cancelledQuantity' | 'sequence'> }
+
+export interface ReplayHistory {
+  initialSnapshot: Snapshot
+  initialOrders: OpenOrder[]
+  events: ReplayEvent[]
+  finalSequence: number
+}
+
 /** Unsuccessful HTTP response carrying a status and a client-facing message. */
 export class ApiError extends Error {
   /**
    * @param status HTTP status returned by the server.
    * @param message Server error message or a fallback.
+   * @param code Optional machine-readable reason.
    */
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message)
   }
 }
@@ -98,7 +134,8 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   if (!response.ok) {
     const body = await response.json().catch(() => null)
     const message = typeof body?.error === 'string' ? body.error : 'The simulator is unavailable.'
-    throw new ApiError(response.status, message)
+    const code = typeof body?.code === 'string' ? body.code : undefined
+    throw new ApiError(response.status, message, code)
   }
   return response.json() as Promise<T>
 }
@@ -111,10 +148,11 @@ export const startSession = () => request<Snapshot>('/api/session', { method: 'P
 
 /**
  * Resets the current simulation with POST /api/session/reset.
+ * @param scenario Fixture to use for the new simulation.
  * @returns The starting book and empty activity for the current session.
  * @throws {ApiError} With status 401 if the session has no simulation.
  */
-export const resetSession = () => request<Snapshot>('/api/session/reset', { method: 'POST' })
+export const resetSession = (scenario: Scenario) => post<Snapshot>('/api/session/reset', { scenario })
 
 /**
  * Reads the current simulation state with GET /api/book.
@@ -123,20 +161,24 @@ export const resetSession = () => request<Snapshot>('/api/session/reset', { meth
  */
 export const readBook = () => request<Snapshot>('/api/book')
 
-/**
- * Submits an NVDA limit order with POST /api/orders and a new request ID.
- * @param simulationId ID of the simulation displayed in the ticket's book snapshot.
- * @param side Buy or sell side.
- * @param priceTicks Positive whole-cent limit price.
- * @param quantity Positive whole number of shares.
- * @returns Receipt for this submission. Call readBook to get the updated snapshot.
- * @throws {ApiError} With status 400 for invalid input, 401 for a missing simulation,
- * or 409 if the simulation has been replaced.
- */
-export function placeOrder(simulationId: string, side: Side, priceTicks: number, quantity: number) {
-  return request<OrderReceipt>('/api/orders', {
+/** Sends a JSON POST. */
+function post<T>(path: string, data: object) {
+  return request<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ simulationId, requestId: crypto.randomUUID(), symbol: 'NVDA', side, priceTicks, quantity }),
+    body: JSON.stringify(data),
   })
+}
+
+/** Sends a place or cancel command. Retrying passes the same command and request ID. */
+export function sendCommand({ kind, ...body }: OrderCommand) {
+  return post<OrderReceipt | CancellationReceipt>(kind === 'place' ? '/api/orders' : '/api/orders/cancel', {
+    ...body, symbol: 'NVDA',
+  })
+}
+
+/** Reads a timeline for the displayed simulation without changing the live book. */
+export function readReplay(simulationId: string) {
+  const query = new URLSearchParams({ simulationId })
+  return request<ReplayHistory>(`/api/replay?${query}`)
 }

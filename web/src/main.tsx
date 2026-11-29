@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ApiError, placeOrder, readBook, resetSession, startSession } from './api'
-import type { Fill, OrderReceipt, PriceLevel, Side, Snapshot } from './api'
+import { ApiError, readBook, readReplay, resetSession, sendCommand, startSession } from './api'
+import type { CancellationReceipt, Fill, OrderCommand, OrderReceipt, PriceLevel, ReplayEvent, ReplayHistory, Scenario, Side, Snapshot } from './api'
+import { replayFrame } from './replay'
 import './style.css'
 
 const number = new Intl.NumberFormat('en-US')
@@ -45,11 +46,12 @@ function parseQuantity(value: string) {
  * @param props Side, price levels, shared scale, and the optional action for selecting a price.
  * @returns Bid or ask depth table.
  */
-function Depth({ side, levels, max, onPrice }: {
+function Depth({ side, levels, max, onPrice, nextPrice }: {
   side: Side
   levels: PriceLevel[]
   max: number
   onPrice?: (priceTicks: number) => void
+  nextPrice?: number
 }) {
   const isBid = side === 'buy'
   const title = isBid ? 'Bids' : 'Asks'
@@ -76,7 +78,8 @@ function Depth({ side, levels, max, onPrice }: {
             )
             const shareCell = <td className="depth-shares">{number.format(quantity)}</td>
             return (
-              <tr className="depth-level" key={priceTicks} style={{ backgroundSize: `${quantity / max * 100}% 100%` }}>
+              <tr className={`depth-level${priceTicks === nextPrice ? ' next-match' : ''}`}
+                key={priceTicks} style={{ backgroundSize: `${quantity / max * 100}% 100%` }}>
                 {isBid ? <>{shareCell}{priceCell}</> : <>{priceCell}{shareCell}</>}
               </tr>
             )
@@ -162,6 +165,52 @@ function TradeTape({ fills, selection, onSelect }: {
   )
 }
 
+function eventDescription(event?: ReplayEvent) {
+  switch (event?.type) {
+    case 'accepted':
+      return `Order #${event.order.orderId} accepted for ${number.format(event.order.quantity)} shares.`
+    case 'fill':
+      return `Order #${event.fill.incomingOrderId} filled ${number.format(event.fill.quantity)} shares at ${dollars(event.fill.priceTicks)} against order #${event.fill.restingOrderId}.`
+    case 'rested':
+      return `${number.format(event.order.quantity)} shares from order #${event.order.orderId} entered the book at ${dollars(event.order.priceTicks)}.`
+    case 'cancelled':
+      return `Cancelled ${number.format(event.cancellation.cancelledQuantity)} shares from order #${event.cancellation.orderId}.`
+    default:
+      return 'Starting book'
+  }
+}
+
+/** Shows the current event and the next resting order at an intermediate match step. */
+function ReplayControls({ history, step, frame, onStep }: {
+  history: ReplayHistory
+  step: number
+  frame: ReturnType<typeof replayFrame>
+  onStep: (step: number) => void
+}) {
+  const { snapshot, incoming, nextResting } = frame
+  return (
+    <section className="panel replay-panel" aria-label="Session replay">
+      <div className="panel-title"><h2>Session replay</h2><span>Read only</span></div>
+      <div className="replay-body">
+        <div className="replay-nav">
+          <button type="button" className="secondary-button" disabled={step === 0}
+            onClick={() => onStep(step - 1)}>Previous event</button>
+          <button type="button" className="secondary-button" disabled={step === history.events.length}
+            onClick={() => onStep(step + 1)}>Next event</button>
+          <span className="replay-sequence">Sequence {snapshot.sequence} of {history.finalSequence}</span>
+        </div>
+        <div className="replay-event" aria-live="polite">
+          <p>{eventDescription(history.events[step - 1])}</p>
+          {incoming && <p>{incoming.side === 'buy' ? 'Buyer' : 'Seller'} #{incoming.orderId} still wants {number.format(incoming.quantity)} shares.</p>}
+          {nextResting && <p className="next-resting">
+            Next {nextResting.side === 'sell' ? 'seller' : 'buyer'} #{nextResting.orderId} is at the front of the queue at {dollars(nextResting.priceTicks)}.
+          </p>}
+        </div>
+      </div>
+    </section>
+  )
+}
+
 /** Renders the NVDA terminal and owns its session, form, and feedback state. */
 function TradingLab() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
@@ -169,14 +218,19 @@ function TradingLab() {
   const [side, setSide] = useState<Side>('buy')
   const [price, setPrice] = useState(defaultPrice)
   const [quantity, setQuantity] = useState(defaultQuantity)
-  const [receipt, setReceipt] = useState<OrderReceipt | null>(null)
+  const [receipt, setReceipt] = useState<OrderReceipt | CancellationReceipt | null>(null)
   const [selectedFill, setSelectedFill] = useState<number | null>(null)
   const [error, setError] = useState('')
-  // Submit and reset both mutate the same session.
-  const [pending, setPending] = useState<'order' | 'reset' | null>(null)
+  const [pending, setPending] = useState<'place' | 'cancel' | 'reset' | 'replay' | 'live' | null>(null)
+  const [retryCommand, setRetryCommand] = useState<OrderCommand | null>(null)
+  const [scenario, setScenario] = useState<Scenario>('sweep')
+  const [replay, setReplay] = useState<{ history: ReplayHistory; step: number } | null>(null)
   const ticketTitle = useRef<HTMLHeadingElement>(null)
   const busy = pending !== null
-  const ticketReady = connection === 'ready' && !busy
+  const canAct = connection === 'ready' && !busy && !replay
+  const ticketReady = canAct && !retryCommand
+  const frame = useMemo(() => replay && replayFrame(replay.history, replay.step), [replay])
+  const view = frame?.snapshot ?? snapshot
   const ticks = parsePrice(price)
   const shares = parseQuantity(quantity)
   const limitValue = ticks === null || shares === null ? null : BigInt(ticks) * BigInt(shares)
@@ -193,8 +247,10 @@ function TradingLab() {
   function applySnapshot(next: Snapshot) {
     if (next.simulationId !== snapshot?.simulationId) {
       setSelectedFill(null)
+      setScenario(next.scenario)
     }
     setReceipt(current => current?.simulationId === next.simulationId ? current : null)
+    setRetryCommand(current => current?.simulationId === next.simulationId ? current : null)
     setSnapshot(next)
   }
 
@@ -218,12 +274,12 @@ function TradingLab() {
    * Clears the receipt and fill selection after the request ends.
    */
   async function reset() {
-    if (connection !== 'ready' || busy) return
+    if (!canAct) return
 
     setPending('reset')
     setError('')
     try {
-      applySnapshot(await resetSession())
+      applySnapshot(await resetSession(scenario))
       setSide('buy')
       setPrice(defaultPrice)
       setQuantity(defaultQuantity)
@@ -239,7 +295,7 @@ function TradingLab() {
   }
 
   /**
-   * Submits against the displayed simulation and refreshes after acceptance or a reset conflict.
+   * Validates and submits a draft against the displayed simulation.
    * @param event Form submission event whose default navigation is prevented.
    */
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -256,40 +312,92 @@ function TradingLab() {
       return
     }
 
-    setPending('order')
+    await executeCommand({
+      kind: 'place', simulationId: snapshot.simulationId, requestId: crypto.randomUUID(),
+      side, priceTicks: ticks, quantity: shares,
+    })
+  }
+
+  function cancel(orderId: number) {
+    if (!snapshot || !ticketReady) return
+    void executeCommand({
+      kind: 'cancel', simulationId: snapshot.simulationId, requestId: crypto.randomUUID(), orderId,
+    })
+  }
+
+  /** Refreshes after a definite rejection caused by a changed book. */
+  async function refreshAfterRejection(message: string) {
+    try {
+      applySnapshot(await readBook())
+      setConnection('ready')
+      setError(message)
+    } catch {
+      setConnection('offline')
+      setError(`${message} Reconnect to refresh the book.`)
+    }
+  }
+
+  /** Keeps a command's request ID when its outcome cannot be confirmed. */
+  async function executeCommand(command: OrderCommand) {
+    if (busy || replay) return
+    setPending(command.kind)
+    setError('')
+    setRetryCommand(null)
     setReceipt(null)
     let accepted = false
     try {
-      setReceipt(await placeOrder(snapshot.simulationId, side, ticks, shares))
-      // A failed snapshot request can follow a successful order submission.
+      setReceipt(await sendCommand(command))
       accepted = true
       applySnapshot(await readBook())
+      setConnection('ready')
     } catch (failure) {
-      if (!accepted && failure instanceof ApiError && failure.status === 409) {
-        try {
-          applySnapshot(await readBook())
-          setError(failure.message)
-        } catch {
-          setConnection('offline')
-          setError('The simulation changed. Reconnect to review the book before submitting again.')
-        }
-      } else if (!accepted && failure instanceof ApiError && failure.status === 400) {
+      if (!accepted && failure instanceof ApiError && (failure.code === 'simulationChanged' || failure.status === 404)) {
+        await refreshAfterRejection(failure.message)
+      } else if (!accepted && failure instanceof ApiError && failure.status < 500) {
+        setConnection(failure.status === 401 ? 'offline' : 'ready')
         setError(failure.message)
       } else {
         setConnection('offline')
+        if (!accepted) setRetryCommand(command)
         setError(accepted
-          ? 'Your order was accepted. Reconnect to refresh the book.'
-          : 'The order could not be confirmed. Reconnect and check the book before trying again.')
+          ? 'Your action was accepted. Reconnect to refresh the book.'
+          : 'Your action could not be confirmed. Retry it to check the outcome.')
       }
     } finally {
       setPending(null)
     }
   }
 
-  const bestBid = snapshot?.bids[0]?.priceTicks
-  const bestAsk = snapshot?.asks[0]?.priceTicks
-  const maxDepth = snapshot
-    ? [...snapshot.bids, ...snapshot.asks].reduce((max, level) => Math.max(max, level.quantity), 1)
+  /** Enters replay with the latest event selected, or refreshes the book when leaving. */
+  async function toggleReplay() {
+    if (!snapshot || busy) return
+    setError('')
+    setSelectedFill(null)
+    setPending(replay ? 'live' : 'replay')
+    try {
+      if (replay) {
+        setReplay(null)
+        applySnapshot(await readBook())
+      } else {
+        const history = await readReplay(snapshot.simulationId)
+        setReplay({ history, step: history.events.length })
+      }
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === 'simulationChanged') {
+        await refreshAfterRejection(failure.message)
+      } else {
+        setConnection('offline')
+        setError('Could not load the book. Reconnect to try again.')
+      }
+    } finally {
+      setPending(null)
+    }
+  }
+
+  const bestBid = view?.bids[0]?.priceTicks
+  const bestAsk = view?.asks[0]?.priceTicks
+  const maxDepth = view
+    ? [...view.bids, ...view.asks].reduce((max, level) => Math.max(max, level.quantity), 1)
     : 1
   const connectionLabel = { connecting: 'Connecting', ready: 'Connected', offline: 'Disconnected' }[connection]
 
@@ -300,24 +408,44 @@ function TradingLab() {
           <div className="brand"><span className="brand-mark" aria-hidden="true"><i /><i /><i /></span>Trading Lab</div>
           <div className="topbar-actions">
             <div className={`connection ${connection}`} role="status">{connectionLabel}</div>
-            <button className="secondary-button" type="button" disabled={!ticketReady}
+            <button className="secondary-button" type="button" disabled={busy || (!replay && !canAct)}
+              onClick={() => void toggleReplay()}>{replay ? 'Return to live' : 'View replay'}</button>
+            <button className="secondary-button" type="button" disabled={!canAct}
               onClick={() => void reset()}>{pending === 'reset' ? 'Resetting…' : 'Reset simulation'}</button>
           </div>
         </div>
       </header>
       <main>
         <div className="instrument">
-          <h1>NVDA</h1>
-          <p>NVIDIA Corporation</p>
+          <div><h1>NVDA</h1><p>NVIDIA Corporation</p></div>
+          {view && (
+            <div className="session-summary">
+              <dl>
+                <div><dt>Position</dt><dd>{number.format(view.position)} sh.</dd></div>
+                <div><dt>Trades</dt><dd>{number.format(view.tradeCount)}</dd></div>
+              </dl>
+              <label className="scenario-picker">Scenario
+                <select value={replay ? view.scenario : scenario} disabled={!canAct}
+                  onChange={event => setScenario(event.target.value as Scenario)}>
+                  <option value="sweep">Price priority</option>
+                  <option value="fifo">Same-price FIFO</option>
+                </select>
+              </label>
+              {scenario !== snapshot?.scenario && !replay && <p className="scenario-hint">Reset simulation to apply this scenario.</p>}
+            </div>
+          )}
         </div>
+
+        {replay && frame && <ReplayControls history={replay.history} step={replay.step} frame={frame}
+          onStep={step => setReplay({ ...replay, step })} />}
 
         <div className="market-grid">
           <section className="panel book-panel">
             <div className="panel-title">
               <h2>Order book</h2>
-              {snapshot && <span>{connection === 'ready' ? 'Select a price to set your limit' : 'Last received snapshot'}</span>}
+              {view && <span>{replay ? 'Historical book' : connection === 'ready' ? 'Select a price to set your limit' : 'Last received snapshot'}</span>}
             </div>
-            {snapshot ? (
+            {view ? (
               <>
                 <dl className="quotes">
                   <div><dt>Best bid</dt><dd className="buy-text">{bestBid === undefined ? '—' : dollars(bestBid)}</dd></div>
@@ -325,9 +453,11 @@ function TradingLab() {
                   <div><dt>Best ask</dt><dd className="sell-text">{bestAsk === undefined ? '—' : dollars(bestAsk)}</dd></div>
                 </dl>
                 <div className="depth-grid">
-                  <Depth side="buy" levels={snapshot.bids} max={maxDepth}
+                  <Depth side="buy" levels={view.bids} max={maxDepth}
+                    nextPrice={frame?.nextResting?.side === 'buy' ? frame.nextResting.priceTicks : undefined}
                     onPrice={ticketReady ? priceTicks => applyBookPrice('buy', priceTicks) : undefined} />
-                  <Depth side="sell" levels={snapshot.asks} max={maxDepth}
+                  <Depth side="sell" levels={view.asks} max={maxDepth}
+                    nextPrice={frame?.nextResting?.side === 'sell' ? frame.nextResting.priceTicks : undefined}
                     onPrice={ticketReady ? priceTicks => applyBookPrice('sell', priceTicks) : undefined} />
                 </div>
               </>
@@ -341,7 +471,7 @@ function TradingLab() {
           <section className="panel ticket">
             <div className="panel-title"><h2 ref={ticketTitle} tabIndex={-1}>Order ticket</h2><span>Limit order</span></div>
             <form onSubmit={submit}>
-              <fieldset disabled={busy}>
+              <fieldset disabled={busy || replay !== null || retryCommand !== null}>
                 <legend className="visually-hidden">Side</legend>
                 <div className="side-toggle">
                   <label className="buy option"><input type="radio" name="side" checked={side === 'buy'} onChange={() => setSide('buy')} /><span>Buy</span></label>
@@ -364,30 +494,40 @@ function TradingLab() {
                   <dt>Limit value</dt><dd>{limitValue === null ? '—' : dollars(limitValue)}</dd>
                 </div></dl>
                 <button className={`submit ${side}`} disabled={!ticketReady}>
-                  {pending === 'order' ? 'Submitting…' : side === 'buy' ? 'Place buy order' : 'Place sell order'}
+                  {pending === 'place' ? 'Submitting…' : side === 'buy' ? 'Place buy order' : 'Place sell order'}
                 </button>
               </fieldset>
               {error && <p className="error" role="alert">{error}</p>}
-              {connection === 'offline' && <button className="secondary-button reconnect" type="button" onClick={() => void connect()}>Reconnect</button>}
+              {retryCommand && !replay && <button className="secondary-button reconnect" type="button"
+                disabled={busy || connection === 'connecting'}
+                onClick={() => void executeCommand(retryCommand)}>Retry {retryCommand.kind === 'place' ? 'order' : 'cancellation'}</button>}
+              {connection === 'offline' && <button className="secondary-button reconnect" type="button" disabled={busy}
+                onClick={() => void connect()}>Reconnect</button>}
             </form>
-            {receipt && <Receipt receipt={receipt} />}
+            {!replay && receipt && ('cancelledQuantity' in receipt
+              ? <p className="receipt" role="status">Cancelled {number.format(receipt.cancelledQuantity)} shares from order #{receipt.orderId}.</p>
+              : <Receipt receipt={receipt} />)}
           </section>
         </div>
 
-        {snapshot && (
+        {view && (
           <div className="activity-grid">
-            <TradeTape fills={snapshot.recentFills} selection={selectedFill} onSelect={setSelectedFill} />
+            <TradeTape fills={view.recentFills} selection={selectedFill} onSelect={setSelectedFill} />
             <section className="panel">
               <div className="panel-title"><h2>Open orders</h2></div>
-              <table className="activity-table" aria-label="Open orders">
-                <thead><tr><th scope="col">Order</th><th scope="col">Side</th><th scope="col">Limit (USD)</th><th scope="col">Open</th></tr></thead>
+              <table className="activity-table open-orders-table" aria-label="Open orders">
+                <thead><tr><th scope="col">Order</th><th scope="col">Side</th><th scope="col">Limit (USD)</th><th scope="col">Open</th>
+                  {!replay && <th scope="col" className="order-actions"><span className="visually-hidden">Actions</span></th>}</tr></thead>
                 <tbody>
-                  {snapshot.openOrders.map(order => (
+                  {view.openOrders.map(order => (
                     <tr key={order.orderId}><td>#{order.orderId}</td>
                       <td className={`${order.side}-text`}>{order.side === 'buy' ? 'Buy' : 'Sell'}</td>
-                      <td>{dollars(order.priceTicks)}</td><td>{number.format(order.quantity)}</td></tr>
+                      <td>{dollars(order.priceTicks)}</td><td>{number.format(order.quantity)}</td>
+                      {!replay && <td className="order-actions"><button type="button" className="secondary-button cancel-button" disabled={!ticketReady}
+                        aria-label={`Cancel order #${order.orderId}`} onClick={() => cancel(order.orderId)}>Cancel</button></td>}
+                    </tr>
                   ))}
-                  {!snapshot.openOrders.length && <tr><td colSpan={4} className="empty">You have no open orders.</td></tr>}
+                  {!view.openOrders.length && <tr><td colSpan={replay ? 4 : 5} className="empty">You have no open orders.</td></tr>}
                 </tbody>
               </table>
             </section>

@@ -335,6 +335,35 @@ TEST_F(BookTest, InvalidSellLeavesRestingBidUntouched) {
     EXPECT_TRUE(book.getRestingOrdersAtTicks(OrderType::Buy, 9'905).empty());
 }
 
+TEST_F(BookTest, CancelsOnlyTheUnfilledRemainder) {
+    sweep_demo::seed(book);
+    const auto buy = book.submitLimitOrder(OrderType::Buy, sweep_demo::buyLimit, sweep_demo::buyQuantity);
+
+    const auto result = book.cancelOrder(buy.orderId);
+    ASSERT_TRUE(result.has_value());
+    EXPECT_EQ(*result, (CancellationReceipt{buy.orderId, 5, buy.finalSequence + 1}));
+    EXPECT_TRUE(book.getRestingOrders(OrderType::Buy).empty());
+    EXPECT_FALSE(book.cancelOrder(buy.orderId).has_value());
+    EXPECT_FALSE(book.cancelOrder(buy.fills.front().restingOrderId).has_value());
+    EXPECT_EQ(book.getLastSequence(), result->sequence);
+}
+
+TEST_F(BookTest, CancellingTheMiddleOrderPreservesPriceLevelFifo) {
+    const auto first = book.submitLimitOrder(OrderType::Sell, 9'901, 10);
+    const auto middle = book.submitLimitOrder(OrderType::Sell, 9'901, 10);
+    const auto last = book.submitLimitOrder(OrderType::Sell, 9'901, 10);
+    ASSERT_TRUE(book.cancelOrder(middle.orderId).has_value());
+
+    const auto buy = book.submitLimitOrder(OrderType::Buy, 9'901, 15);
+    ASSERT_EQ(buy.fills.size(), 2);
+    EXPECT_EQ(buy.fills[0].restingOrderId, first.orderId);
+    EXPECT_EQ(buy.fills[1].restingOrderId, last.orderId);
+    const auto resting = book.getRestingOrders(OrderType::Sell);
+    ASSERT_EQ(resting.size(), 1);
+    EXPECT_EQ(resting.front().get_id(), last.orderId);
+    EXPECT_EQ(resting.front().get_quantity(), 5);
+}
+
 TEST_F(BookTest, GetRestingOrdersNonExistentPrice) {
     queue<Order> bids = book.getRestingOrdersAtPrice(OrderType::Buy, 123.45);
     EXPECT_TRUE(bids.empty());

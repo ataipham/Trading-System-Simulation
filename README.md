@@ -52,8 +52,11 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 
 1. A new session shows two asks, 10 shares at $99.01 and 10 at $99.05.
 2. Submit the prefilled buy for 25 shares at $100. The receipt shows 20 filled at an average of $99.03. Order #3 keeps a bid for 5 shares at $100.
-3. Select either fill to see the two order IDs. Refresh the page to recover the tape and open bid. Open a private browser window to start a separate book.
-4. Click **Reset simulation** to clear the current session's orders and fills and restore the two starting asks.
+3. Select either fill to see the two order IDs. Refresh the page to recover the tape and open bid. Cancel order #3 from **Open orders**. The bid disappears and the position stays at 20 shares with two trades.
+4. Click **View replay** and step back to sequence 6. The buyer still wants 15 shares and seller #2 is next at $99.05. Click **Return to live** to see the cancellation again.
+5. To demonstrate price-time priority at a tie, choose **Same-price FIFO** and click **Reset simulation**. Both seeded asks are at $99.01. Submit the default buy again and replay the fills to see seller #1 go before seller #2.
+
+An independent browser session starts with the default price-priority fixture. **Reset simulation** starts a new run with the selected fixture and clears the previous run's book, activity, and replay history.
 
 The server binds to loopback for the local milestone. Books are stored in memory and expire after an hour of inactivity or when the process exits.
 
@@ -75,6 +78,8 @@ $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
 ctest --test-dir cmake-build-web --output-on-failure
 npm.cmd --prefix web run typecheck
 ```
+
+With the server running, run `node test/test_milestone3.mjs` using Node 24 to verify retries, cancellation, isolation, and replay. Pass a base URL as the first argument for a server on another port.
 
 The console executable runs the same seeded trade as the website. To build just the console demo and C++ tests, use a separate build directory. This skips the Drogon and frontend setup.
 

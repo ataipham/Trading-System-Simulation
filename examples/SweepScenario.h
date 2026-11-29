@@ -15,9 +15,9 @@ struct Sellers {
     OrderId second;
 };
 
-inline Sellers seed(Book& book) {
+inline Sellers seed(Book& book, PriceTicks secondAskPrice = secondAsk) {
     const auto first = book.submitLimitOrder(OrderType::Sell, firstAsk, sharesPerAsk);
-    const auto second = book.submitLimitOrder(OrderType::Sell, secondAsk, sharesPerAsk);
+    const auto second = book.submitLimitOrder(OrderType::Sell, secondAskPrice, sharesPerAsk);
     return {first.orderId, second.orderId};
 }
 }

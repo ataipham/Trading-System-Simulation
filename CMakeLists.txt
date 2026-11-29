@@ -47,6 +47,6 @@ if(TRADING_LAB_BUILD_SERVER)
         FetchContent_MakeAvailable(drogon)
     endif()
 
-    add_executable(trading_lab_server server/main.cpp)
+    add_executable(trading_lab_server server/main.cpp server/TradingSession.cpp)
     target_link_libraries(trading_lab_server PRIVATE matching_engine Drogon::Drogon)
 endif()

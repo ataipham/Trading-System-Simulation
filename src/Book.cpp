@@ -108,6 +108,30 @@ ExecutionReceipt Book::placeOrder(Order& order) {
     return receipt;
 }
 
+std::optional<CancellationReceipt> Book::cancelOrder(OrderId id) {
+    for (auto* side : {&bids, &asks}) {
+        for (auto level = side->begin(); level != side->end(); ++level) {
+            const auto order = std::find_if(level->orders.begin(), level->orders.end(),
+                [id](const Order& resting) { return resting.get_id() == id; });
+            if (order == level->orders.end()) {
+                continue;
+            }
+
+            const int quantity = order->get_quantity();
+            level->orders.erase(order);
+            if (level->orders.empty()) {
+                side->erase(level);
+            }
+            return CancellationReceipt{id, quantity, nextEventSequence++};
+        }
+    }
+    return std::nullopt;
+}
+
+EventSequence Book::getLastSequence() const noexcept {
+    return nextEventSequence - 1;
+}
+
 void Book::addRestingOrder(const Order& order) {
     const bool isBuy = order.get_type() == OrderType::Buy;
     auto& levels = isBuy ? bids : asks;

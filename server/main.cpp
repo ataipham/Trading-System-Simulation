@@ -1,14 +1,13 @@
 /** @file server/main.cpp
  *  @brief Drogon startup, session lifecycle, and JSON endpoints for Trading Lab.
  */
-#include "../examples/SweepScenario.h"
+#include "TradingSession.h"
 
 #include <drogon/drogon.h>
 #include <drogon/utils/Utilities.h>
 
 #include <charconv>
 #include <cstdlib>
-#include <deque>
 #include <functional>
 #include <iostream>
 #include <memory>
@@ -21,21 +20,13 @@
 namespace {
 using drogon::HttpRequestPtr;
 using drogon::HttpResponsePtr;
+using namespace trading_lab;
 /** @brief Callback that sends an HTTP response to the client. */
 using Reply = std::function<void(const HttpResponsePtr&)>;
 
 constexpr char symbol[] = "NVDA";
 constexpr char sessionKey[] = "nvdaSimulation";
-constexpr std::size_t tapeLimit = 50;
 constexpr PriceTicks maxSafeJsonInteger = 9'007'199'254'740'991;
-
-/** @brief State owned by one active browser session. */
-struct Simulation {
-    const std::string id = drogon::utils::getUuid();               ///< Identifies this run across resets and restarts.
-    Book book;                                                     ///< Order book for NVDA.
-    const sweep_demo::Sellers seedSellers = sweep_demo::seed(book); ///< IDs of the starting asks.
-    std::deque<Fill> recentFills;                                   ///< Up to 50 fills in chronological order.
-};
 
 /**
  * @brief Builds an API response with JSON content and caching disabled.
@@ -54,12 +45,41 @@ HttpResponsePtr jsonResponse(const Json::Value& body, drogon::HttpStatusCode sta
  * @brief Builds an API error response with a top-level error field.
  * @param status HTTP error status.
  * @param message Client-facing error text.
+ * @param code Optional machine-readable reason.
  * @return JSON response with the given status and message.
  */
-HttpResponsePtr errorResponse(drogon::HttpStatusCode status, const char* message) {
+HttpResponsePtr errorResponse(drogon::HttpStatusCode status, const char* message, const char* code = nullptr) {
     Json::Value body(Json::objectValue);
     body["error"] = message;
+    if (code) {
+        body["code"] = code;
+    }
     return jsonResponse(body, status);
+}
+
+const char* sideName(OrderType side) {
+    return side == OrderType::Buy ? "buy" : "sell";
+}
+
+const char* scenarioName(Scenario scenario) {
+    return scenario == Scenario::Fifo ? "fifo" : "sweep";
+}
+
+Json::Value orderJson(OrderId id, OrderType side, PriceTicks price, int quantity) {
+    Json::Value item(Json::objectValue);
+    item["orderId"] = Json::UInt64(id);
+    item["side"] = sideName(side);
+    item["priceTicks"] = Json::Int64(price);
+    item["quantity"] = quantity;
+    return item;
+}
+
+Json::Value cancellationJson(const CancellationReceipt& cancellation) {
+    Json::Value result(Json::objectValue);
+    result["orderId"] = Json::UInt64(cancellation.orderId);
+    result["cancelledQuantity"] = cancellation.cancelledQuantity;
+    result["sequence"] = Json::UInt64(cancellation.sequence);
+    return result;
 }
 
 /**
@@ -120,13 +140,11 @@ Json::Value receiptJson(const ExecutionReceipt& receipt, const std::string& requ
 /**
  * @brief Aggregates resting quantities by price and collects the visitor's open orders.
  * @param orders One side of the book in price and arrival order.
- * @param simulation Supplies the IDs of the seed orders.
- * @param side API label for the side, either buy or sell.
+ * @param market Identifies which orders belong to the visitor.
  * @param[in,out] openOrders Array to which individual visitor orders are appended.
  * @return JSON array of price levels in the same order as the input side.
  */
-Json::Value depthJson(const std::vector<Order>& orders, const Simulation& simulation,
-                      const char* side, Json::Value& openOrders) {
+Json::Value depthJson(const std::vector<Order>& orders, const Market& market, Json::Value& openOrders) {
     Json::Value depth(Json::arrayValue);
     // The book returns orders sorted by price, so equal prices are adjacent.
     for (const auto& order : orders) {
@@ -142,13 +160,8 @@ Json::Value depthJson(const std::vector<Order>& orders, const Simulation& simula
 
         // Seeded orders contribute to depth. Open orders lists the visitor's orders.
         const auto id = order.get_id();
-        if (id != simulation.seedSellers.first && id != simulation.seedSellers.second) {
-            Json::Value item(Json::objectValue);
-            item["orderId"] = Json::UInt64(id);
-            item["side"] = side;
-            item["priceTicks"] = ticks;
-            item["quantity"] = order.get_quantity();
-            openOrders.append(std::move(item));
+        if (market.isVisitorOrder(id)) {
+            openOrders.append(orderJson(id, order.get_type(), ticks, order.get_quantity()));
         }
     }
     return depth;
@@ -156,20 +169,24 @@ Json::Value depthJson(const std::vector<Order>& orders, const Simulation& simula
 
 /**
  * @brief Builds the current market and activity snapshot.
- * @param simulation Session state to read.
+ * @param simulation Identifies the scenario and simulation.
+ * @param market Book and activity to serialize, from live or replay.
  * @return Simulation ID, symbol, both sides of the book, individual open orders, and recent fills.
  */
-Json::Value snapshotJson(const Simulation& simulation) {
+Json::Value snapshotJson(const TradingSession& simulation, const Market& market) {
     Json::Value snapshot(Json::objectValue);
     snapshot["simulationId"] = simulation.id;
     snapshot["symbol"] = symbol;
+    snapshot["scenario"] = scenarioName(simulation.scenario);
+    snapshot["scenarioVersion"] = simulation.version;
+    snapshot["sequence"] = Json::UInt64(market.book().getLastSequence());
+    snapshot["position"] = Json::Int64(market.position());
+    snapshot["tradeCount"] = Json::UInt64(market.tradeCount());
     snapshot["openOrders"] = Json::Value(Json::arrayValue);
-    snapshot["bids"] = depthJson(simulation.book.getRestingOrders(OrderType::Buy), simulation,
-                                 "buy", snapshot["openOrders"]);
-    snapshot["asks"] = depthJson(simulation.book.getRestingOrders(OrderType::Sell), simulation,
-                                 "sell", snapshot["openOrders"]);
+    snapshot["bids"] = depthJson(market.book().getRestingOrders(OrderType::Buy), market, snapshot["openOrders"]);
+    snapshot["asks"] = depthJson(market.book().getRestingOrders(OrderType::Sell), market, snapshot["openOrders"]);
     snapshot["recentFills"] = Json::Value(Json::arrayValue);
-    for (const auto& fill : simulation.recentFills) {
+    for (const auto& fill : market.recentFills()) {
         snapshot["recentFills"].append(fillJson(fill));
     }
     return snapshot;
@@ -180,8 +197,8 @@ Json::Value snapshotJson(const Simulation& simulation) {
  * @param request Incoming request whose Drogon session is queried.
  * @return Session state, or an empty pointer for an uninitialized session.
  */
-std::shared_ptr<Simulation> getSimulation(const HttpRequestPtr& request) {
-    return request->session()->get<std::shared_ptr<Simulation>>(sessionKey);
+std::shared_ptr<TradingSession> getTradingSession(const HttpRequestPtr& request) {
+    return request->session()->get<std::shared_ptr<TradingSession>>(sessionKey);
 }
 
 /**
@@ -190,31 +207,42 @@ std::shared_ptr<Simulation> getSimulation(const HttpRequestPtr& request) {
  * @param reply Receives HTTP 200 with the current snapshot.
  */
 void startSession(const HttpRequestPtr& request, Reply&& reply) {
-    auto simulation = getSimulation(request);
+    auto simulation = getTradingSession(request);
     if (!simulation) {
-        simulation = std::make_shared<Simulation>();
+        simulation = std::make_shared<TradingSession>(drogon::utils::getUuid(), Scenario::Sweep);
         request->session()->insert(sessionKey, simulation);
     }
-    reply(jsonResponse(snapshotJson(*simulation)));
+    reply(jsonResponse(snapshotJson(*simulation, simulation->market())));
 }
 
 /**
  * @brief Handles POST /api/session/reset by replacing the caller's simulation.
  *
  * Assigns a fresh simulation ID, restores the starting asks, and clears the fill tape.
- * @param request Incoming request for the active session.
- * @param reply Receives HTTP 200 with the fresh snapshot, or 401 if no simulation exists.
+ * @param request Incoming request for the active session, optionally with a scenario.
+ * @param reply Receives HTTP 200 with the fresh snapshot, 400 for an invalid scenario, or 401.
  */
 void resetSession(const HttpRequestPtr& request, Reply&& reply) {
-    if (!getSimulation(request)) {
+    const auto simulation = getTradingSession(request);
+    if (!simulation) {
         reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
         return;
     }
 
+    auto scenario = simulation->scenario;
+    if (!request->body().empty()) {
+        const auto body = request->getJsonObject();
+        if (!body || !body->isObject() || ((*body)["scenario"] != "sweep" && (*body)["scenario"] != "fifo")) {
+            reply(errorResponse(drogon::k400BadRequest, "Choose the sweep or fifo scenario."));
+            return;
+        }
+        scenario = (*body)["scenario"] == "fifo" ? Scenario::Fifo : Scenario::Sweep;
+    }
+
     // Prepare the new snapshot before replacing the session's current book.
-    auto fresh = std::make_shared<Simulation>();
-    auto response = jsonResponse(snapshotJson(*fresh));
-    request->session()->modify<std::shared_ptr<Simulation>>(sessionKey, [&fresh](auto& current) {
+    auto fresh = std::make_shared<TradingSession>(drogon::utils::getUuid(), scenario);
+    auto response = jsonResponse(snapshotJson(*fresh, fresh->market()));
+    request->session()->modify<std::shared_ptr<TradingSession>>(sessionKey, [&fresh](auto& current) {
         current = std::move(fresh);
     });
     reply(response);
@@ -226,8 +254,8 @@ void resetSession(const HttpRequestPtr& request, Reply&& reply) {
  * @param reply Receives HTTP 200 with the current snapshot, or 401 if no simulation exists.
  */
 void readBook(const HttpRequestPtr& request, Reply&& reply) {
-    if (const auto simulation = getSimulation(request)) {
-        reply(jsonResponse(snapshotJson(*simulation)));
+    if (const auto simulation = getTradingSession(request)) {
+        reply(jsonResponse(snapshotJson(*simulation, simulation->market())));
     } else {
         reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
     }
@@ -242,17 +270,9 @@ bool isInteger(const Json::Value& value) {
     return value.type() == Json::intValue || value.type() == Json::uintValue;
 }
 
-/**
- * @brief Handles POST /api/orders by validating and submitting one limit order.
- *
- * The JSON body contains simulationId, requestId, symbol, side, priceTicks, and quantity.
- * The simulation ID must match the session's current book. The request ID is echoed for correlation.
- * @param request Incoming request for the active session with an NVDA order body.
- * @param reply Receives HTTP 200 with the receipt, 400 for invalid input, 401
- *              if no simulation exists, or 409 if the simulation was replaced.
- */
-void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
-    const auto simulation = getSimulation(request);
+/** Validates, deduplicates, and executes an order submission or cancellation. */
+void submitCommand(const HttpRequestPtr& request, const Reply& reply, bool cancellation) {
+    const auto simulation = getTradingSession(request);
     if (!simulation) {
         reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
         return;
@@ -260,14 +280,11 @@ void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
 
     const auto body = request->getJsonObject();
     if (!body || !body->isObject()) {
-        reply(errorResponse(drogon::k400BadRequest, "Send the order as a JSON object."));
+        reply(errorResponse(drogon::k400BadRequest, "Send the command as a JSON object."));
         return;
     }
     const auto& simulationId = (*body)["simulationId"];
     const auto& requestId = (*body)["requestId"];
-    const auto& side = (*body)["side"];
-    const auto& price = (*body)["priceTicks"];
-    const auto& quantity = (*body)["quantity"];
     if (!simulationId.isString() || simulationId.asString().empty()) {
         reply(errorResponse(drogon::k400BadRequest, "Provide the simulationId from your book snapshot."));
         return;
@@ -276,33 +293,137 @@ void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
         reply(errorResponse(drogon::k400BadRequest, "Provide a requestId of 1 to 100 characters."));
         return;
     }
-    if ((*body)["symbol"] != symbol || (side != "buy" && side != "sell")) {
-        reply(errorResponse(drogon::k400BadRequest, "Choose NVDA and a buy or sell side."));
-        return;
-    }
-    if (!isInteger(price) || !price.isInt64() || price.asInt64() <= 0 || price.asInt64() > maxSafeJsonInteger) {
-        reply(errorResponse(drogon::k400BadRequest, "Enter a positive whole number of cents."));
-        return;
-    }
-    if (!isInteger(quantity) || !quantity.isInt() || quantity.asInt() <= 0) {
-        reply(errorResponse(drogon::k400BadRequest, "Enter a positive whole number of shares."));
-        return;
-    }
-
     if (simulationId.asString() != simulation->id) {
-        reply(errorResponse(drogon::k409Conflict, "The simulation changed. Review the updated book before submitting again."));
+        reply(errorResponse(drogon::k409Conflict,
+                            "The simulation changed. Review the updated book before taking action again.",
+                            "simulationChanged"));
         return;
     }
 
-    const auto type = side == "buy" ? OrderType::Buy : OrderType::Sell;
-    const auto receipt = simulation->book.submitLimitOrder(type, price.asInt64(), quantity.asInt());
-    for (const auto& fill : receipt.fills) {
-        simulation->recentFills.push_back(fill);
-        if (simulation->recentFills.size() > tapeLimit) {
-            simulation->recentFills.pop_front();
+    Command command;
+    if (cancellation) {
+        const auto& id = (*body)["orderId"];
+        if (!isInteger(id) || !id.isUInt64() || id.asUInt64() == 0) {
+            reply(errorResponse(drogon::k400BadRequest, "Provide a positive order ID."));
+            return;
+        }
+        command = Cancel{id.asUInt64()};
+    } else {
+        const auto& side = (*body)["side"];
+        const auto& price = (*body)["priceTicks"];
+        const auto& quantity = (*body)["quantity"];
+        if ((*body)["symbol"] != symbol || (side != "buy" && side != "sell")) {
+            reply(errorResponse(drogon::k400BadRequest, "Choose NVDA and a buy or sell side."));
+            return;
+        }
+        if (!isInteger(price) || !price.isInt64() || price.asInt64() <= 0 || price.asInt64() > maxSafeJsonInteger) {
+            reply(errorResponse(drogon::k400BadRequest, "Enter a positive whole number of cents."));
+            return;
+        }
+        if (!isInteger(quantity) || !quantity.isInt() || quantity.asInt() <= 0) {
+            reply(errorResponse(drogon::k400BadRequest, "Enter a positive whole number of shares."));
+            return;
+        }
+        command = Place{side == "buy" ? OrderType::Buy : OrderType::Sell, price.asInt64(), quantity.asInt()};
+    }
+
+    const auto key = requestId.asString();
+    const auto* receipt = simulation->execute(key, command);
+    if (!receipt) {
+        reply(errorResponse(drogon::k409Conflict, "This request ID was already used for a different command.",
+                            "requestIdConflict"));
+    } else if (const auto* execution = std::get_if<ExecutionReceipt>(receipt)) {
+        reply(jsonResponse(receiptJson(*execution, key, simulation->id)));
+    } else if (const auto& cancelled = std::get<std::optional<CancellationReceipt>>(*receipt)) {
+        auto body = cancellationJson(*cancelled);
+        body["requestId"] = key;
+        body["simulationId"] = simulation->id;
+        reply(jsonResponse(body));
+    } else {
+        reply(errorResponse(drogon::k404NotFound, "That order is not open in your session."));
+    }
+}
+
+void submitOrder(const HttpRequestPtr& request, Reply&& reply) {
+    submitCommand(request, reply, false);
+}
+
+void cancelOrder(const HttpRequestPtr& request, Reply&& reply) {
+    submitCommand(request, reply, true);
+}
+
+/** Regenerates the timeline from a fresh engine and serves its requested prefix. */
+void readReplay(const HttpRequestPtr& request, Reply&& reply) {
+    const auto simulation = getTradingSession(request);
+    if (!simulation) {
+        reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
+        return;
+    }
+
+    const auto& expected = request->getParameter("simulationId");
+    if (!expected.empty() && expected != simulation->id) {
+        reply(errorResponse(drogon::k409Conflict, "The simulation changed. Refresh the book to view its replay.",
+                            "simulationChanged"));
+        return;
+    }
+
+    Market replay(simulation->scenario);
+    const auto first = replay.book().getLastSequence();
+    const auto last = simulation->market().book().getLastSequence();
+    auto through = last;
+    const auto& limit = request->getParameter("through");
+    if (!limit.empty()) {
+        const auto end = limit.data() + limit.size();
+        const auto [parsed, error] = std::from_chars(limit.data(), end, through);
+        if (error != std::errc{} || parsed != end || through < first || through > last) {
+            reply(errorResponse(drogon::k400BadRequest, "Choose a sequence within this replay."));
+            return;
         }
     }
-    reply(jsonResponse(receiptJson(receipt, requestId.asString(), simulation->id)));
+
+    Json::Value result(Json::objectValue);
+    result["initialSnapshot"] = snapshotJson(*simulation, replay);
+    result["initialOrders"] = Json::Value(Json::arrayValue);
+    for (const auto side : {OrderType::Buy, OrderType::Sell}) {
+        for (const auto& order : replay.book().getRestingOrders(side)) {
+            result["initialOrders"].append(orderJson(order.get_id(), side, order.get_price_ticks(), order.get_quantity()));
+        }
+    }
+    result["events"] = Json::Value(Json::arrayValue);
+    result["finalSequence"] = Json::UInt64(last);
+    auto append = [&result, through](EventSequence sequence, const char* type, const char* key, Json::Value value) {
+        if (sequence <= through) {
+            Json::Value event(Json::objectValue);
+            event["sequence"] = Json::UInt64(sequence);
+            event["type"] = type;
+            event[key] = std::move(value);
+            result["events"].append(std::move(event));
+        }
+    };
+    for (const auto& command : simulation->journal()) {
+        if (replay.book().getLastSequence() >= through) {
+            break;
+        }
+        const auto receipt = replay.apply(command);
+        if (const auto* order = std::get_if<Place>(&command)) {
+            const auto& execution = std::get<ExecutionReceipt>(receipt);
+            append(execution.acceptedSequence, "accepted", "order",
+                   orderJson(execution.orderId, order->side, order->price, order->quantity));
+            for (const auto& fill : execution.fills) {
+                auto detail = fillJson(fill);
+                detail["positionChange"] = replay.positionChange(order->side, fill);
+                append(fill.sequence, "fill", "fill", std::move(detail));
+            }
+            if (execution.remainingQuantity > 0) {
+                append(execution.finalSequence, "rested", "order",
+                       orderJson(execution.orderId, order->side, order->price, execution.remainingQuantity));
+            }
+        } else {
+            const auto& cancellation = std::get<std::optional<CancellationReceipt>>(receipt).value();
+            append(cancellation.sequence, "cancelled", "cancellation", cancellationJson(cancellation));
+        }
+    }
+    reply(jsonResponse(result));
 }
 
 /**
@@ -340,6 +461,8 @@ int main(int argc, char** argv) {
         app.registerHandler("/api/session/reset", &resetSession, {drogon::Post});
         app.registerHandler("/api/book", &readBook, {drogon::Get});
         app.registerHandler("/api/orders", &submitOrder, {drogon::Post});
+        app.registerHandler("/api/orders/cancel", &cancelOrder, {drogon::Post});
+        app.registerHandler("/api/replay", &readReplay, {drogon::Get});
 
         // Synchronous handlers on one event loop apply commands in dispatch order.
         app.setThreadNum(1)

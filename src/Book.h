@@ -48,6 +48,15 @@ struct ExecutionReceipt {
     bool operator==(const ExecutionReceipt&) const = default;
 };
 
+/** @brief Removal of the unfilled shares of one resting order. */
+struct CancellationReceipt {
+    OrderId orderId;
+    int cancelledQuantity;
+    EventSequence sequence;
+
+    bool operator==(const CancellationReceipt&) const = default;
+};
+
 /**
  * @brief In-memory limit order book for one instrument.
  *
@@ -87,6 +96,16 @@ public:
      * @throws std::invalid_argument If the order's share count is zero or negative.
      */
     ExecutionReceipt placeOrder(Order& order);
+
+    /**
+     * @brief Removes an open order by ID while preserving the queue order of its neighbors.
+     * @param id ID assigned when the order was accepted.
+     * @return Removed quantity and event sequence, or std::nullopt if no open order exists.
+     */
+    [[nodiscard]] std::optional<CancellationReceipt> cancelOrder(OrderId id);
+
+    /** @return Latest event sequence, or zero for a book that has processed no orders. */
+    [[nodiscard]] EventSequence getLastSequence() const noexcept;
 
     /**
      * @brief Prints resting order IDs, quantities, and timestamps on both sides at one price.

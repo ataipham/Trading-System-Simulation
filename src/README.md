@@ -39,6 +39,8 @@ The public `Order(type, price, quantity)` constructor accepts dollars as a `doub
 | `submitLimitOrder(type, price, quantity)` | Takes integer ticks, constructs an order and returns its receipt. A deleted overload catches floating-point price arguments at compile time. |
 | `placeOrder(type, price, quantity)` | Takes dollars and updates the `int& quantity` argument with the unfilled remainder after a successful submission. |
 | `placeOrder(order)` | Runs the common matcher. It writes the accepted order ID and remainder into the supplied `Order&` and returns its receipt. |
+| `cancelOrder(id)` | Removes a resting order's remaining shares and returns a cancellation receipt with its event sequence. The other orders at that price keep their arrival order. If nothing was removed, it returns `std::nullopt` and leaves the event sequence unchanged. |
+| `getLastSequence()` | Reads the latest book event sequence, starting at zero before any commands. |
 | `getRestingOrdersAtPrice(type, price)` | Looks up one side at a dollar price. Invalid prices and absent levels yield an empty queue. |
 | `getRestingOrdersAtTicks(type, price)` | Returns a queue containing copies of the orders at one exact tick price and side. |
 | `getRestingOrders(type)` | Returns a vector of copies for the entire side, in price and arrival order. The server uses this to assemble snapshots. |

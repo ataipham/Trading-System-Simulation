@@ -8,6 +8,7 @@ The React page lets a visitor submit simulated NVDA limit orders, inspect fills,
 | --- | --- |
 | `main.tsx` | Mounts `TradingLab` in the root element. Owns page state, form actions, formatting, and the visible panels. |
 | `api.ts` | Defines the frontend's TypeScript types for API responses and sends HTTP requests with `fetch`. |
+| `replay.ts` | Applies replay events to a display snapshot, including the current incoming order and next resting match. |
 | `style.css` | Provides the theme, component styles, focus states, and responsive layout. |
 
 `web/index.html` provides the root element. The production build bundles the frontend into `web/dist` for the C++ server to serve. In development, Vite serves the React app and forwards relative `/api` requests to the C++ server on port 8080. Keeping the requests relative lets the browser carry the session cookie in either mode. [HTML entry point](../index.html) · [Vite configuration](../vite.config.ts) · [Run instructions](../../README.md)
@@ -30,16 +31,18 @@ The React page lets a visitor submit simulated NVDA limit orders, inspect fills,
 | --- | --- |
 | `startSession()` | Sends `POST /api/session` on page load and when reconnecting. It opens or resumes the browser's simulation. |
 | `readBook()` | Sends `GET /api/book` after a successful submission to refresh all tables. |
-| `placeOrder(simulationId, side, priceTicks, quantity)` | Sends `POST /api/orders` with the displayed simulation ID, order fields and a UUID made with `crypto.randomUUID()`. |
-| `resetSession()` | Sends `POST /api/session/reset` and uses the fresh snapshot returned by that request. |
+| `sendCommand(command)` | Sends a place or cancel command with the displayed simulation ID and a request ID. A retry uses the same command. |
+| `readReplay(simulationId)` | Reads the timeline for the displayed simulation. |
+| `resetSession(scenario)` | Sends the selected scenario to `POST /api/session/reset` and uses the returned starting snapshot. |
 
 ## Page state and actions
 
 `TradingLab` stores the latest server snapshot separately from local display state. Its form starts at **Buy, $100.00, 25 shares**. The latest receipt, selected fill, form fields and error message belong to the React page. Refreshing reloads those local values, then retrieves the book and tape from the server using the session cookie. `pending` marks a submission or reset in progress, so the page disables both actions during either request. [Page component](main.tsx)
 
 1. **Connect.** `useEffect()` calls `connect()` on mount. A successful session request updates the snapshot and sets the status to Connected. Before the first snapshot, the order book shows Loading book or Book unavailable. A failure shows Disconnected and a Reconnect button.
-2. **Submit.** `submit()` validates the draft and sends it with the displayed simulation ID. It saves the server's receipt and then refreshes the book with `readBook()`. An HTTP 400 response shows the server's validation message. An HTTP 409 response means the simulation changed. The page refreshes the book and keeps the draft for review. A connection error distinguishes a confirmed submission whose refresh failed from a submission whose outcome is unknown.
-3. **Reset.** The top-bar button calls `reset()`. A successful response replaces the snapshot and restores the form defaults. The receipt and fill selection are cleared when the request ends. On failure the page offers Reconnect to fetch the current book before continuing.
+2. **Submit or cancel.** Both use the displayed simulation ID and refresh the book after a receipt. If the outcome is uncertain, the Retry button resends the original command and request ID. If the server reports a replaced simulation, the page refreshes the book and keeps the draft for review.
+3. **Reset.** The top-bar button starts a new run with the chosen scenario. A successful reset restores the form defaults and clears the previous receipt and fill selection.
+4. **Replay.** The replay starts at the latest event. Previous and Next step through the timeline and display the remaining incoming quantity and next resting match. Trading controls are disabled until Return to live refreshes the current book.
 
 The connection label reflects the latest handshake or request outcome. The page loads fresh data on connect, submit and reset. If the snapshot's simulation ID changes, the page clears the selected fill. The page also clears receipts for a different simulation once it has a fresh snapshot. [Action handlers](main.tsx)
 
