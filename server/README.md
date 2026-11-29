@@ -4,13 +4,13 @@
 
 ## Startup and configuration
 
-CMake creates `trading_lab_server` when configured with `TRADING_LAB_BUILD_SERVER=ON`. The executable binds to `127.0.0.1:8080` by default, serves `index.html` and assets from `web/dist`, and registers the four API routes below. Run it from the repository root to use that default directory. The first command-line argument can supply a different directory. `portFromEnvironment()` reads `PORT` and validates that it is an integer from 1 to 65535. The server limits request bodies to 4,096 bytes. [Build and run instructions](../README.md) · [Server startup](main.cpp)
+CMake creates `trading_lab_server` when configured with `TRADING_LAB_BUILD_SERVER=ON`. The executable binds to `127.0.0.1:8080` by default, serves `index.html` and assets from `web/dist`, and registers the API routes below. Run it from the repository root to use that default directory. The first command-line argument can supply a different directory. `portFromEnvironment()` reads `PORT` and validates that it is an integer from 1 to 65535. The server limits request bodies to 4,096 bytes. [Build and run instructions](../README.md) · [Server startup](main.cpp)
 
 ## Session state
 
 Each active browser session holds a `TradingSession` with a versioned scenario, a market, an ordered journal, and a receipt cache. The market tracks the book, the two seeded sellers, up to 50 recent fills, the total trade count, and the visitor's net position. Drogon finds the session using the `trading_lab_session` cookie with `SameSite=Lax`. The state lives in process memory and expires after an hour of inactivity or when the server exits. Synchronous handlers apply commands in dispatch order on one event loop. [Session and market state](TradingSession.h)
 
-The default `sweep` fixture seeds ten shares at $99.01 and ten at $99.05. The `fifo` fixture seeds both sellers at $99.01 in arrival order. Reset accepts an optional JSON body such as `{"scenario":"fifo"}`. An empty request keeps the active fixture. Reset replaces the simulation and its journal, changes its ID, and starts new engine counters. [Shared seed](../examples/SweepScenario.h)
+The default `sweep` fixture seeds ten shares at $99.01 and ten at $99.05. The `fifo` fixture seeds both sellers at $99.01 in arrival order. Reset accepts an optional JSON body such as `{"scenario":"fifo"}`. An empty request keeps the active fixture. The browser sends `simulationId` to protect against stale resets and sets `onlyIfUnused` when changing the scenario automatically. A simulation with recorded commands returns `simulationHasActivity` for an automatic switch, so the browser can ask the visitor to apply the scenario. A successful reset replaces the simulation and its journal, changes its ID, and starts new engine counters. [Shared seed](../examples/SweepScenario.h)
 
 ## HTTP API
 
@@ -55,7 +55,7 @@ Keep the request ID and command fields when retrying an order or cancellation. W
 | Receipt | `simulationId`, `requestId`, `orderId`, `status`, `filledQuantity`, `remainingQuantity`, `acceptedSequence`, `finalSequence`, and `fills` in execution order. |
 | Cancellation | `simulationId`, `requestId`, `orderId`, `cancelledQuantity`, and `sequence`. |
 | Fill | `incomingOrderId`, `restingOrderId`, `priceTicks`, `quantity`, and `sequence`. Order IDs identify the two orders, and sequence identifies the match event within the current book. |
-| Snapshot | `simulationId`, `symbol`, `scenario`, `scenarioVersion`, `sequence`, `position`, `tradeCount`, `bids`, `asks`, `openOrders`, and `recentFills` in chronological order. |
+| Snapshot | `apiVersion`, `simulationId`, `symbol`, `scenario`, `scenarioVersion`, `sequence`, `position`, `tradeCount`, `bids`, `asks`, `openOrders`, and `recentFills` in chronological order. |
 | Book level | `priceTicks` and the total `quantity` resting at that price. Bids are sorted high to low and asks low to high. |
 | Open order | `orderId`, `side`, `priceTicks`, and remaining `quantity` for an individual visitor order. |
 

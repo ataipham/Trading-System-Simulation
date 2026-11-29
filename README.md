@@ -54,9 +54,9 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 2. Submit the prefilled buy for 25 shares at $100. The receipt shows 20 filled at an average of $99.03. Order #3 keeps a bid for 5 shares at $100.
 3. Select either fill to see the two order IDs. Refresh the page to recover the tape and open bid. Cancel order #3 from **Open orders**. The bid disappears and the position stays at 20 shares with two trades.
 4. Click **View replay** and step back to sequence 6. The buyer still wants 15 shares and seller #2 is next at $99.05. Click **Return to live** to see the cancellation again.
-5. To demonstrate price-time priority at a tie, choose **Same-price FIFO** and click **Reset simulation**. Both seeded asks are at $99.01. Submit the default buy again and replay the fills to see seller #1 go before seller #2.
+5. To demonstrate price-time priority at a tie, choose **Same-price FIFO**. A fresh book switches immediately. After trading, click **Apply scenario** to start a new run. The order book combines both seeded asks into one row of 20 shares at $99.01. Submit the default buy and replay the fills to see seller #1 go before seller #2.
 
-An independent browser session starts with the default price-priority fixture. **Reset simulation** starts a new run with the selected fixture and clears the previous run's book, activity, and replay history.
+An independent browser session starts with the default price-priority fixture. **Reset simulation** restarts that session's active scenario and clears its book, activity, and replay history.
 
 The server binds to loopback for the local milestone. Books are stored in memory and expire after an hour of inactivity or when the process exits.
 
@@ -99,6 +99,7 @@ ctest --test-dir cmake-build-engine --output-on-failure
 | Windows reports a missing DLL or exits immediately. | Put `C:\msys64\ucrt64\bin` at the front of `PATH` in the same PowerShell window, then start the executable again. |
 | The server cannot serve the page. | Launch it from the repository root and check that `web/dist/index.html` exists. If it is missing, run the frontend build. The server also accepts a frontend directory as its first argument. |
 | Vite opens, but the page says **Disconnected**. | Start the C++ server on port `8080`, then click **Reconnect**. Vite's proxy expects that port. |
+| The page says it needs the current Trading Lab server. | Stop the old server, rebuild with `cmake --build cmake-build-web --parallel 4`, start the updated executable, and refresh. |
 | Port `8080` is already in use. | Close the other server, or set `$env:PORT = "8081"` before launching. Open `http://127.0.0.1:8081` for that run. Update `web/vite.config.ts` if you also want Vite to use the alternate port. |
 | CMake reports a generator or compiler mismatch. | Choose a fresh build directory. CMake remembers the generator and compiler in the cache. |
 | CMake mentions Doxygen or a deprecation warning, then continues compiling. | Build progress can continue past these notices. Check for an actual error or a nonzero exit code. |

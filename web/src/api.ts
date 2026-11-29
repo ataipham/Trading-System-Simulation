@@ -40,6 +40,7 @@ export interface OpenOrder extends PriceLevel {
  * Bids descend by price, asks ascend by price, and fills arrive oldest first.
  */
 export interface Snapshot {
+  apiVersion?: number
   /** ID of the current simulation. Resetting the book assigns a new ID. */
   simulationId: string
   symbol: 'NVDA'
@@ -119,6 +120,13 @@ export class ApiError extends Error {
   }
 }
 
+/** The connected server returned a snapshot from an incompatible version. */
+export class IncompatibleServerError extends Error {
+  constructor() {
+    super('This page needs the current Trading Lab server. Rebuild and restart the C++ server, then reconnect.')
+  }
+}
+
 /**
  * Sends a same-origin request and parses the response as JSON.
  *
@@ -140,26 +148,39 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
   return response.json() as Promise<T>
 }
 
+/** Checks the fields introduced with cancellation and scenario support. */
+function checkSnapshot(snapshot: Snapshot) {
+  if (!snapshot || (snapshot.apiVersion !== undefined && snapshot.apiVersion !== 1)
+    || (snapshot.scenario !== 'sweep' && snapshot.scenario !== 'fifo')
+    || !Number.isSafeInteger(snapshot.position) || !Number.isSafeInteger(snapshot.tradeCount)) {
+    throw new IncompatibleServerError()
+  }
+  return snapshot
+}
+
 /**
  * Opens or resumes a simulation with POST /api/session.
  * @returns The seeded or existing session snapshot.
  */
-export const startSession = () => request<Snapshot>('/api/session', { method: 'POST' })
+export const startSession = () => request<Snapshot>('/api/session', { method: 'POST' }).then(checkSnapshot)
 
 /**
  * Resets the current simulation with POST /api/session/reset.
  * @param scenario Fixture to use for the new simulation.
+ * @param simulationId ID of the book being replaced.
+ * @param onlyIfUnused True when changing scenarios without confirmation.
  * @returns The starting book and empty activity for the current session.
- * @throws {ApiError} With status 401 if the session has no simulation.
+ * @throws {ApiError} With status 401 if the session is missing or 409 if a reset precondition fails.
  */
-export const resetSession = (scenario: Scenario) => post<Snapshot>('/api/session/reset', { scenario })
+export const resetSession = (scenario: Scenario, simulationId: string, onlyIfUnused: boolean) =>
+  post<Snapshot>('/api/session/reset', { scenario, simulationId, onlyIfUnused }).then(checkSnapshot)
 
 /**
  * Reads the current simulation state with GET /api/book.
  * @returns The current book, open orders, and recent fills.
  * @throws {ApiError} With status 401 if the session has no simulation.
  */
-export const readBook = () => request<Snapshot>('/api/book')
+export const readBook = () => request<Snapshot>('/api/book').then(checkSnapshot)
 
 /** Sends a JSON POST. */
 function post<T>(path: string, data: object) {

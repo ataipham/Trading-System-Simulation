@@ -26,6 +26,7 @@ using Reply = std::function<void(const HttpResponsePtr&)>;
 
 constexpr char symbol[] = "NVDA";
 constexpr char sessionKey[] = "nvdaSimulation";
+constexpr int apiVersion = 1;
 constexpr PriceTicks maxSafeJsonInteger = 9'007'199'254'740'991;
 
 /**
@@ -175,6 +176,7 @@ Json::Value depthJson(const std::vector<Order>& orders, const Market& market, Js
  */
 Json::Value snapshotJson(const TradingSession& simulation, const Market& market) {
     Json::Value snapshot(Json::objectValue);
+    snapshot["apiVersion"] = apiVersion;
     snapshot["simulationId"] = simulation.id;
     snapshot["symbol"] = symbol;
     snapshot["scenario"] = scenarioName(simulation.scenario);
@@ -219,8 +221,8 @@ void startSession(const HttpRequestPtr& request, Reply&& reply) {
  * @brief Handles POST /api/session/reset by replacing the caller's simulation.
  *
  * Assigns a fresh simulation ID, restores the starting asks, and clears the fill tape.
- * @param request Incoming request for the active session, optionally with a scenario.
- * @param reply Receives HTTP 200 with the fresh snapshot, 400 for an invalid scenario, or 401.
+ * @param request Incoming request, optionally with a scenario and reset preconditions.
+ * @param reply Receives a fresh snapshot or an error if a precondition fails.
  */
 void resetSession(const HttpRequestPtr& request, Reply&& reply) {
     const auto simulation = getTradingSession(request);
@@ -235,6 +237,30 @@ void resetSession(const HttpRequestPtr& request, Reply&& reply) {
         if (!body || !body->isObject() || ((*body)["scenario"] != "sweep" && (*body)["scenario"] != "fifo")) {
             reply(errorResponse(drogon::k400BadRequest, "Choose the sweep or fifo scenario."));
             return;
+        }
+        if (body->isMember("simulationId")) {
+            const auto& expected = (*body)["simulationId"];
+            if (!expected.isString() || expected.asString().empty()) {
+                reply(errorResponse(drogon::k400BadRequest, "Provide the simulationId from your book snapshot."));
+                return;
+            }
+            if (expected.asString() != simulation->id) {
+                reply(errorResponse(drogon::k409Conflict, "The simulation changed. Review the updated book before resetting.",
+                                    "simulationChanged"));
+                return;
+            }
+        }
+        if (body->isMember("onlyIfUnused")) {
+            const auto& onlyIfUnused = (*body)["onlyIfUnused"];
+            if (!onlyIfUnused.isBool()) {
+                reply(errorResponse(drogon::k400BadRequest, "onlyIfUnused must be a boolean."));
+                return;
+            }
+            if (onlyIfUnused.asBool() && !simulation->journal().empty()) {
+                reply(errorResponse(drogon::k409Conflict, "Applying this scenario clears the current trading history.",
+                                    "simulationHasActivity"));
+                return;
+            }
         }
         scenario = (*body)["scenario"] == "fifo" ? Scenario::Fifo : Scenario::Sweep;
     }

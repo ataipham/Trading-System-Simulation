@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ApiError, readBook, readReplay, resetSession, sendCommand, startSession } from './api'
+import { ApiError, IncompatibleServerError, readBook, readReplay, resetSession, sendCommand, startSession } from './api'
 import type { CancellationReceipt, Fill, OrderCommand, OrderReceipt, PriceLevel, ReplayEvent, ReplayHistory, Scenario, Side, Snapshot } from './api'
 import { replayFrame } from './replay'
 import './style.css'
@@ -231,6 +231,7 @@ function TradingLab() {
   const ticketReady = canAct && !retryCommand
   const frame = useMemo(() => replay && replayFrame(replay.history, replay.step), [replay])
   const view = frame?.snapshot ?? snapshot
+  const scenarioChanged = snapshot !== null && scenario !== snapshot.scenario && !replay
   const ticks = parsePrice(price)
   const shares = parseQuantity(quantity)
   const limitValue = ticks === null || shares === null ? null : BigInt(ticks) * BigInt(shares)
@@ -261,36 +262,50 @@ function TradingLab() {
     try {
       applySnapshot(await startSession())
       setConnection('ready')
-    } catch {
+    } catch (failure) {
       setConnection('offline')
-      setError('Could not reach the simulator. Reconnect to try again.')
+      setError(failure instanceof IncompatibleServerError
+        ? failure.message
+        : 'Could not reach the simulator. Reconnect to try again.')
     }
   }
 
   useEffect(() => { void connect() }, [])
 
   /**
-   * Resets the current book and restores the order form defaults on success.
-   * Clears the receipt and fill selection after the request ends.
+   * Switches a fresh book immediately or explicitly replaces an active run.
    */
-  async function reset() {
-    if (!canAct) return
+  async function reset(nextScenario: Scenario, onlyIfUnused = false) {
+    if (!snapshot || !canAct) return
 
     setPending('reset')
     setError('')
     try {
-      applySnapshot(await resetSession(scenario))
+      applySnapshot(await resetSession(nextScenario, snapshot.simulationId, onlyIfUnused))
       setSide('buy')
       setPrice(defaultPrice)
       setQuantity(defaultQuantity)
-    } catch {
-      setConnection('offline')
-      setError('The reset could not be confirmed. Reconnect to check the current book.')
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.code === 'simulationHasActivity') {
+        return
+      }
+      if (failure instanceof ApiError && failure.code === 'simulationChanged') {
+        await refreshAfterRejection(failure.message)
+      } else {
+        setConnection('offline')
+        setError(failure instanceof IncompatibleServerError
+          ? failure.message
+          : 'The reset could not be confirmed. Reconnect to check the current book.')
+      }
     } finally {
-      // A reset can reuse order IDs and event sequences in the fresh book.
-      setReceipt(null)
-      setSelectedFill(null)
       setPending(null)
+    }
+  }
+
+  function chooseScenario(nextScenario: Scenario) {
+    setScenario(nextScenario)
+    if (snapshot?.apiVersion === 1 && nextScenario !== snapshot.scenario) {
+      void reset(nextScenario, true)
     }
   }
 
@@ -411,7 +426,9 @@ function TradingLab() {
             <button className="secondary-button" type="button" disabled={busy || (!replay && !canAct)}
               onClick={() => void toggleReplay()}>{replay ? 'Return to live' : 'View replay'}</button>
             <button className="secondary-button" type="button" disabled={!canAct}
-              onClick={() => void reset()}>{pending === 'reset' ? 'Resetting…' : 'Reset simulation'}</button>
+              onClick={() => void reset(scenario)}>
+              {pending === 'reset' ? 'Starting…' : scenarioChanged ? 'Apply scenario' : 'Reset simulation'}
+            </button>
           </div>
         </div>
       </header>
@@ -426,12 +443,17 @@ function TradingLab() {
               </dl>
               <label className="scenario-picker">Scenario
                 <select value={replay ? view.scenario : scenario} disabled={!canAct}
-                  onChange={event => setScenario(event.target.value as Scenario)}>
+                  onChange={event => chooseScenario(event.target.value as Scenario)}>
                   <option value="sweep">Price priority</option>
                   <option value="fifo">Same-price FIFO</option>
                 </select>
               </label>
-              {scenario !== snapshot?.scenario && !replay && <p className="scenario-hint">Reset simulation to apply this scenario.</p>}
+              {scenarioChanged && pending !== 'reset' && canAct && (
+                <p className="scenario-hint">
+                  {snapshot.scenario === 'fifo' ? 'Same-price FIFO' : 'Price priority'} is still active.
+                  {' '}Apply scenario to start a new run and clear this run’s history.
+                </p>
+              )}
             </div>
           )}
         </div>
