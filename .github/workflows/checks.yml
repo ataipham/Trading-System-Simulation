@@ -28,13 +28,16 @@ jobs:
         run: |
           npm --prefix web ci
           npm --prefix web run build
-          cmake -S . -B cmake-build-demo -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_SERVER=ON
+          cmake -S . -B cmake-build-demo -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DTRADING_LAB_BUILD_SERVER=ON -DTRADING_LAB_BUILD_BENCHMARK=ON
           cmake --build cmake-build-demo --parallel 4
           cmake --install cmake-build-demo --prefix cmake-build-demo/package --component demo
       - name: Engine and TypeScript checks
         run: |
           ctest --test-dir cmake-build-demo --output-on-failure
           npm --prefix web run typecheck
+      - name: Check benchmark correctness
+        run: ./cmake-build-demo/order_benchmark 300 1
       - name: API and browser walkthrough
         run: |
           (cd cmake-build-demo/package && exec ./trading_lab_server) > /tmp/trading-lab-server.log 2>&1 &
