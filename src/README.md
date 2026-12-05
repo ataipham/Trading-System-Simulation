@@ -28,7 +28,7 @@ The public `Order(type, price, quantity)` constructor accepts dollars as a `doub
 
 ## How the book stores orders
 
-`Book` holds a vector of bid levels sorted from highest to lowest price and a vector of ask levels sorted from lowest to highest. The first level on either side has the best available price. Each private `PriceLevel` has a tick price and a list of orders at that price. A new resting order goes to the back of its list. A match consumes from the front, which gives earlier submissions priority at the same price. [Book data members](Book.h)
+`Book` stores bids in ascending price order and asks in descending price order. The best price sits at the back of each vector, so matching can remove an exhausted level without shifting the others. Each `PriceLevel` holds a FIFO list. A new resting order enters at the back of the list, and a match consumes from the front. [Book data members](Book.h)
 
 `findPriceLevel()` uses `std::lower_bound` with the sort order of the selected side. The returned position is used both to look up an exact price and to insert a new level in the correct place. `addRestingOrder()` appends to an existing level or inserts a level at that position. Inserting or removing a vector level can move other levels. [Book implementation](Book.cpp)
 
@@ -53,7 +53,7 @@ The book keeps its own copy of any resting remainder. Use a fresh query to obser
 1. `placeOrder(Order&)` checks the quantity and selects asks for an incoming buy or bids for an incoming sell. It starts a receipt using the next available order ID and event number.
 2. The first pass walks eligible levels in priority order and records each `Fill`. A buy can match asks at or below its limit. A sell can match bids at or above its limit. The fill price is the resting order's price and the fill quantity is the smaller of the two remaining quantities.
 3. If the incoming order has shares left, the book adds its remainder at the original limit and under the newly assigned ID. The routine builds the receipt and allocates this remainder before consuming orders on the opposite side.
-4. The second pass applies the recorded fills, removing exhausted orders and reducing partially filled ones in place. It removes empty price levels from the front of the opposite vector.
+4. The second pass applies the recorded fills, removing exhausted orders and reducing partially filled ones in place. Each time the best level becomes empty, the book pops it off the back of the opposite vector.
 5. The function updates the caller's order and advances the book's counters. Callers serialize writes to a book. The HTTP server does that on its single request event loop.
 
 Order IDs and event sequences each start at `1` in a fresh book. An order keeps one ID through all its fills and any resting remainder. The `EventSequence` counter advances for acceptance, each fill, and the event that puts a remainder in the book. [Counters and receipt types](Book.h)

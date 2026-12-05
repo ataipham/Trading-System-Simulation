@@ -143,21 +143,21 @@ ctest --test-dir cmake-build-engine --output-on-failure
 $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
 cmake -S . -B cmake-build-benchmark -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_BENCHMARK=ON -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
 cmake --build cmake-build-benchmark --target order_benchmark --parallel 4
-.\cmake-build-benchmark\order_benchmark.exe 6000 5
+.\cmake-build-benchmark\order_benchmark.exe 6000 9
 ```
 
-The benchmark checks that the production book and the ordered-map alternative return the same receipts and ordered resting orders after every command. The production book stores sorted price levels in vectors and looks up open orders by ID in a hash table. The ordered-map alternative still scans for cancellations. Each workload uses seed `104729` and 6,000 timed commands. Initial orders and one warm-up pass are outside the reported results. Rates and per-command latency are sampled in separate passes. Each row shows the median across five trials.
+The benchmark checks that the production book and the ordered-map alternative return the same receipts and ordered resting orders after every command. The production book stores sorted price levels in vectors and looks up open orders by ID in a hash table. The ordered-map alternative scans for cancellations. Each workload uses seed `104729` and 6,000 timed commands. Initial orders and one warm-up pass are outside the reported results. Rates and per-command latency are sampled in separate passes. The command above reports the median of nine trials. The table takes the median of six such runs.
 
 | Workload | Seeded levels per side | Orders / cancels | Book | Commands/s | Orders/s | p50 ns | p99 ns |
 | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: |
-| Shallow | 8 | 5,065 / 935 | Vector + ID index | 6.71M | 5.66M | 100 | 400 |
-| Shallow | 8 | 5,065 / 935 | Ordered map | 4.50M | 3.80M | 100 | 2,400 |
-| Deep | 512 | 5,065 / 935 | Vector + ID index | 4.44M | 3.74M | 200 | 700 |
-| Deep | 512 | 5,065 / 935 | Ordered map | 1.39M | 1.17M | 200 | 7,600 |
-| Cancellation-heavy | 128 | 3,338 / 2,662 | Vector + ID index | 7.63M | 4.25M | 100 | 500 |
-| Cancellation-heavy | 128 | 3,338 / 2,662 | Ordered map | 2.70M | 1.50M | 200 | 1,600 |
+| Shallow | 8 | 5,065 / 935 | Vector + ID index | 6.35M | 5.36M | 200 | 400 |
+| Shallow | 8 | 5,065 / 935 | Ordered map | 4.35M | 3.67M | 100 | 2,600 |
+| Deep | 512 | 5,065 / 935 | Vector + ID index | 5.30M | 4.48M | 200 | 500 |
+| Deep | 512 | 5,065 / 935 | Ordered map | 1.31M | 1.10M | 200 | 8,300 |
+| Cancellation-heavy | 128 | 3,338 / 2,662 | Vector + ID index | 7.54M | 4.20M | 100 | 400 |
+| Cancellation-heavy | 128 | 3,338 / 2,662 | Ordered map | 2.68M | 1.49M | 200 | 1,600 |
 
-Measured on an AMD Ryzen 7 7730U under Windows with MSYS2 GCC 16.1.0 and Release flags `-O3 -DNDEBUG`. In a run immediately before this measurement, the vector without the ID index processed 4.48M, 1.27M, and 2.64M commands per second on the shallow, deep, and cancellation-heavy workloads. The index adds an entry per open order and lets cancellations skip the scan. Removing the last order at a price still requires removing the level from the vector. The table compares the complete implementations, including their order records, allocations, and cancellation algorithms. [Benchmark source](benchmark/main.cpp)
+Measured on an AMD Ryzen 7 7730U under Windows with MSYS2 GCC 16.1.0 and Release flags `-O3 -DNDEBUG`. Interleaved runs of the previous production engine (`0b60d91`) measured 6.25M, 4.62M and 7.57M commands/s on the same workloads. The largest gain was in the deep book. Keeping the best price at the back lets a fill remove an exhausted best level in constant time. Inserting a new worst price can shift every existing level. [Benchmark source](benchmark/main.cpp)
 
 The browser measurement uses a local server and the default 25-share buy. Run `node test/test_browser.mjs http://127.0.0.1:8080 --benchmark` for click-to-visible-receipt latency. Edge 158 measured **5.10 ms p50** and **10.00 ms p99** over 40 samples after five warm-up buys. This includes the browser and HTTP path.
 
