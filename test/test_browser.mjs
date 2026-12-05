@@ -11,9 +11,24 @@ try {
   const summary = () => app.run("[...document.querySelectorAll('.session-summary dd')].map(term => term.textContent)")
   await app.wait("document.querySelector('.connection.ready') && document.querySelectorAll('.depth.sell .depth-level').length === 2")
   assert.deepEqual(await summary(), ['0 sh.', '0'])
+  const secondTab = await browser.open(base)
+  await secondTab.wait("document.querySelector('.connection.ready') && document.querySelectorAll('.depth.sell .depth-level').length === 2")
   await app.click('.submit')
   await app.wait("document.querySelector('.cancel-button:not([disabled])')")
   assert.deepEqual(await summary(), ['20 sh.', '2'])
+
+  await secondTab.run(`(() => {
+    const picker = document.querySelector('.scenario-picker select')
+    picker.value = 'fifo'
+    picker.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+  await secondTab.wait("document.querySelector('.scenario-hint') && !document.querySelector('.submit').disabled")
+  assert.deepEqual(await secondTab.run("[...document.querySelectorAll('.session-summary dd')].map(term => term.textContent)"), ['20 sh.', '2'])
+  assert.equal(await secondTab.run("document.querySelectorAll('.depth.sell .depth-level').length"), 0)
+  assert.equal(await secondTab.run("document.querySelector('.scenario-picker select').value"), 'fifo')
+  assert.equal(await secondTab.run("[...document.querySelectorAll('button')].some(button => button.textContent === 'Apply scenario' && !button.disabled)"), true)
+  secondTab.close()
+
   await app.click('.cancel-button')
   await app.wait("document.querySelector('.receipt')?.textContent === 'Cancelled 5 shares from order #3.' && !document.querySelector('.cancel-button')")
   assert.deepEqual(await summary(), ['20 sh.', '2'])
@@ -27,8 +42,11 @@ try {
   for (let step = 0; step < 3; ++step) await app.button('Previous event')
   assert.match(await app.run("document.querySelector('.replay-event').textContent"), /Buyer #3 still wants 15 shares/)
   assert.match(await app.run("document.querySelector('.next-resting').textContent"), /seller #2 .*\$99\.05/)
+  assert.deepEqual(await summary(), ['10 sh.', '1'])
   await app.button('Return to live')
   await app.wait("!document.querySelector('.replay-panel') && !document.querySelector('.submit').disabled")
+  assert.deepEqual(await summary(), ['20 sh.', '2'])
+  assert.equal(await app.run("document.querySelector('.open-orders-table tbody').textContent.trim()"), 'You have no open orders.')
   assert.deepEqual(await app.run("fetch('/api/book').then(response => response.json())"), current)
   console.log(`Browser walkthrough passed on ${browser.version}`)
 

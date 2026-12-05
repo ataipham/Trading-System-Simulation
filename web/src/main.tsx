@@ -307,9 +307,8 @@ function TradingLab() {
       setQuantity(defaultQuantity)
     } catch (failure) {
       if (failure instanceof ApiError && failure.code === 'simulationHasActivity') {
-        return
-      }
-      if (failure instanceof ApiError && failure.code === 'simulationChanged') {
+        await refreshAfterRejection()
+      } else if (failure instanceof ApiError && failure.code === 'simulationChanged') {
         await refreshAfterRejection(failure.message)
       } else {
         setConnection('offline')
@@ -361,14 +360,14 @@ function TradingLab() {
   }
 
   /** Refreshes after a definite rejection caused by a changed book. */
-  async function refreshAfterRejection(message: string) {
+  async function refreshAfterRejection(message = '') {
     try {
       applySnapshot(await readBook())
       setConnection('ready')
       setError(message)
     } catch {
       setConnection('offline')
-      setError(`${message} Reconnect to refresh the book.`)
+      setError(`${message} Reconnect to refresh the book.`.trimStart())
     }
   }
 
