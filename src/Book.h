@@ -160,8 +160,9 @@ private:
         std::list<Order>::iterator order;
     };
 
-    std::vector<PriceLevel> bids; // Highest price first.
-    std::vector<PriceLevel> asks; // Lowest price first.
+    // Keep the best price at the back so matching can pop exhausted levels.
+    std::vector<PriceLevel> bids; // Ascending price.
+    std::vector<PriceLevel> asks; // Descending price.
     std::unordered_map<OrderId, OpenOrder> openOrders;
     // Order IDs also encode arrival order. The event sequence includes acceptance,
     // each fill, and a resting event when an order has remaining shares.

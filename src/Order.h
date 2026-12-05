@@ -38,28 +38,28 @@ public:
     Order(OrderType type, double price, int quantity);
 
     /** @return Book-assigned order ID, or zero before submission. */
-    [[nodiscard]] OrderId get_id() const;
+    [[nodiscard]] OrderId get_id() const { return id; }
 
     /** @return Limit price in dollars. */
-    [[nodiscard]] double get_price() const;
+    [[nodiscard]] double get_price() const { return static_cast<double>(price) / 100.0; }
 
     /** @return Exact limit price in integer cents. */
-    [[nodiscard]] PriceTicks get_price_ticks() const;
+    [[nodiscard]] PriceTicks get_price_ticks() const { return price; }
 
     /** @return Number of shares remaining on this order object. */
-    [[nodiscard]] int get_quantity() const;
+    [[nodiscard]] int get_quantity() const { return quantity; }
 
     /** @return Buy or sell side. */
-    [[nodiscard]] OrderType get_type() const;
+    [[nodiscard]] OrderType get_type() const { return type; }
 
     /** @return Construction time in microseconds since the system clock epoch. */
-    [[nodiscard]] std::uint64_t get_timestamp() const;
+    [[nodiscard]] std::uint64_t get_timestamp() const { return timestamp; }
 
     /**
      * @brief Updates this order's remaining share count.
      * @param quantity New share count. A negative value is clamped to zero.
      */
-    void set_quantity(int quantity) noexcept;
+    void set_quantity(int quantity) noexcept { this->quantity = quantity < 0 ? 0 : quantity; }
 
 private:
     friend class Book;

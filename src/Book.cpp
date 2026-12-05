@@ -7,22 +7,23 @@
 #include <deque>
 #include <iostream>
 #include <iterator>
+#include <ranges>
 #include <stdexcept>
 #include <utility>
 
 namespace {
 /**
  * @brief Finds a price level or the position where it belongs in the sorted vector.
- * @param levels Price levels sorted in the direction given by descending.
+ * @param levels Price levels sorted from worst to best.
  * @param price Target price in cents.
- * @param descending True for bids sorted high to low, false for asks sorted low to high.
+ * @param isBuy True for ascending bids, false for descending asks.
  * @return Iterator to the first level that can follow price in the requested order,
  *         including the matching level if present, or levels.end().
  */
-auto findPriceLevel(auto& levels, PriceTicks price, bool descending) {
+auto findPriceLevel(auto& levels, PriceTicks price, bool isBuy) {
     return std::lower_bound(levels.begin(), levels.end(), price,
-        [descending](const auto& level, PriceTicks target) {
-            return descending ? level.price > target : level.price < target;
+        [isBuy](const auto& level, PriceTicks target) {
+            return isBuy ? level.price < target : level.price > target;
         });
 }
 }
@@ -79,7 +80,7 @@ ExecutionReceipt Book::placeOrder(Order& order) {
     };
 
     // Prepare the receipt and allocate any resting remainder before consuming orders.
-    for (const auto& level : opposite) {
+    for (const auto& level : std::views::reverse(opposite)) {
         if (receipt.remainingQuantity == 0 || (isBuy ? level.price > limit : level.price < limit)) {
             break;
         }
@@ -110,22 +111,19 @@ ExecutionReceipt Book::placeOrder(Order& order) {
     }
 
     // Apply the recorded fills in the same order as the first pass.
-    auto level = opposite.begin();
     for (const auto& fill : receipt.fills) {
-        auto& orders = *level->orders;
+        auto& orders = *opposite.back().orders;
         auto& resting = orders.front();
         if (resting.get_quantity() == fill.quantity) {
             openOrders.erase(resting.get_id());
             orders.pop_front();
             if (orders.empty()) {
-                ++level;
+                opposite.pop_back();
             }
         } else {
             resting.set_quantity(resting.get_quantity() - fill.quantity);
         }
     }
-    // The end of this range is the first surviving level, or opposite.end().
-    opposite.erase(opposite.begin(), level);
 
     order = accepted;
     ++nextOrderId;
@@ -195,9 +193,16 @@ std::queue<Order> Book::getRestingOrdersAtTicks(OrderType type, PriceTicks price
 
 std::vector<Order> Book::getRestingOrders(OrderType type) const {
     const auto& levels = type == OrderType::Buy ? bids : asks;
-    std::vector<Order> orders;
+    std::size_t count = 0;
     for (const auto& level : levels) {
-        orders.insert(orders.end(), level.orders->begin(), level.orders->end());
+        count += level.orders->size();
+    }
+    std::vector<Order> orders;
+    orders.reserve(count);
+    for (const auto& level : std::views::reverse(levels)) {
+        for (const auto& order : *level.orders) {
+            orders.push_back(order);
+        }
     }
     return orders;
 }

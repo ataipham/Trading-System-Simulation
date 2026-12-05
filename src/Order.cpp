@@ -2,11 +2,10 @@
 // Created by ataip on 6/24/2026.
 //
 /** @file Order.cpp
- *  @brief Implements order validation, price conversion, and accessors.
+ *  @brief Implements order construction, validation, and price conversion.
  */
 #include "Order.h"
 
-#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -40,32 +39,4 @@ std::optional<PriceTicks> Order::ticksFromDollars(double price) {
         return std::nullopt;
     }
     return ticks;
-}
-
-OrderId Order::get_id() const {
-    return id;
-}
-
-double Order::get_price() const {
-    return static_cast<double>(price) / 100.0;
-}
-
-PriceTicks Order::get_price_ticks() const {
-    return price;
-}
-
-int Order::get_quantity() const {
-    return this->quantity;
-}
-
-std::uint64_t Order::get_timestamp() const {
-    return this->timestamp;
-}
-
-OrderType Order::get_type() const {
-    return this->type;
-}
-
-void Order::set_quantity(int quantity) noexcept {
-    this->quantity = std::max(0, quantity);
 }
