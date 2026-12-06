@@ -47,7 +47,8 @@ jobs:
           (cd "$demo/trading-lab" && exec ./trading_lab_server) > "$log" 2>&1 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true; cat "$log"' EXIT
-          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8080/healthz
+          curl --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 20 \
+            --connect-timeout 2 --max-time 3 -fsS http://127.0.0.1:8080/healthz
           node test/test_milestone3.mjs
           node test/test_browser.mjs
       - name: Upload the verified demo
@@ -70,14 +71,16 @@ jobs:
         run: |
           container=$(docker run -d -p 127.0.0.1:18080:18080 -e PORT=18080 trading-lab:ci)
           trap 'docker logs "$container"; docker rm -f "$container" >/dev/null' EXIT
-          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18080/healthz
+          curl --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 20 \
+            --connect-timeout 2 --max-time 3 -fsS http://127.0.0.1:18080/healthz
           node test/test_milestone3.mjs http://127.0.0.1:18080
           node test/test_browser.mjs http://127.0.0.1:18080
       - name: Check sessions in HTTPS proxy mode
         run: |
           container=$(docker run -d -p 127.0.0.1:18081:10000 -e TRADING_LAB_SECURE_COOKIE=1 trading-lab:ci)
           trap 'docker logs "$container"; docker rm -f "$container" >/dev/null' EXIT
-          curl --retry 15 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:18081/healthz
+          curl --retry 15 --retry-all-errors --retry-delay 1 --retry-max-time 20 \
+            --connect-timeout 2 --max-time 3 -fsS http://127.0.0.1:18081/healthz
           node test/test_public_demo.mjs http://127.0.0.1:18081 --secure-cookie
 
   sanitizers:
