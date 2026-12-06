@@ -36,18 +36,22 @@ option(TRADING_LAB_BUILD_SERVER "Build the Drogon HTTP server" OFF)
 if(TRADING_LAB_BUILD_SERVER)
     find_package(Drogon 1.9 CONFIG QUIET)
     if(NOT Drogon_FOUND)
-        set(BUILD_CTL OFF)
-        set(BUILD_EXAMPLES OFF)
-        set(BUILD_ORM OFF)
-        set(BUILD_BROTLI OFF)
-        set(BUILD_YAML_CONFIG OFF)
-        FetchContent_Declare(drogon
-            GIT_REPOSITORY https://github.com/drogonframework/drogon.git
-            GIT_TAG v1.9.14
-            GIT_SHALLOW TRUE
-            EXCLUDE_FROM_ALL
-        )
-        FetchContent_MakeAvailable(drogon)
+        block()
+            # Drogon and Trantor share this option with the top-level CTest setup.
+            set(BUILD_TESTING OFF)
+            set(BUILD_CTL OFF)
+            set(BUILD_EXAMPLES OFF)
+            set(BUILD_ORM OFF)
+            set(BUILD_BROTLI OFF)
+            set(BUILD_YAML_CONFIG OFF)
+            FetchContent_Declare(drogon
+                GIT_REPOSITORY https://github.com/drogonframework/drogon.git
+                GIT_TAG v1.9.14
+                GIT_SHALLOW TRUE
+                EXCLUDE_FROM_ALL
+            )
+            FetchContent_MakeAvailable(drogon)
+        endblock()
     endif()
 
     add_executable(trading_lab_server server/main.cpp server/TradingSession.cpp)
