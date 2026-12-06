@@ -87,6 +87,37 @@ try {
     const percentile = value => samples[Math.ceil(samples.length * value) - 1].toFixed(2)
     console.log(`Browser click-to-visible-receipt samples=${samples.length} p50_ms=${percentile(.5)} p99_ms=${percentile(.99)}`)
   }
+  await app.send('Network.clearBrowserCookies')
+  await app.button('View replay')
+  await app.wait("document.querySelector('.connection.expired')")
+  await app.button('Start new simulation')
+  await app.wait("document.querySelector('.connection.ready') && document.querySelectorAll('.depth.sell .depth-level').length === 2")
+  assert.deepEqual(await summary(), ['0 sh.', '0'])
+  assert.notEqual((await app.run("fetch('/api/book').then(response => response.json())")).simulationId, current.simulationId)
+  console.log('Browser recovered after losing its session')
+
+  await app.run(`(() => {
+    const send = window.fetch
+    window.orderAttempts = []
+    window.fetch = (path, options) => {
+      if (path === '/api/orders' && options?.method === 'POST') {
+        window.orderAttempts.push(JSON.parse(options.body))
+        if (window.orderAttempts.length === 1) {
+          return Promise.resolve(Response.json({ error: 'Try again shortly.', code: 'rateLimited' }, { status: 429 }))
+        }
+        window.fetch = send
+      }
+      return send(path, options)
+    }
+  })()`)
+  await app.click('.submit')
+  await app.wait("document.querySelector('.error')?.textContent === 'Try again shortly.'")
+  assert.equal(await app.run("document.querySelector('.submit').disabled"), true)
+  await app.button('Retry order')
+  await app.wait("document.querySelector('.cancel-button:not([disabled])')")
+  const [attempt, retry] = await app.run('window.orderAttempts')
+  assert.deepEqual(retry, attempt)
+  assert.deepEqual(await summary(), ['20 sh.', '2'])
   app.close()
 } finally {
   await browser.close()
