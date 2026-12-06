@@ -57,6 +57,8 @@ public:
 
     /** Returns an original or new receipt. A null pointer means the request ID was reused. */
     [[nodiscard]] const CommandReceipt* execute(const std::string& requestId, const Command& command);
+    /** Returns whether a new request ID would exceed the replay and receipt storage limit. */
+    [[nodiscard]] bool wouldExceedHistoryLimit(const std::string& requestId) const;
     [[nodiscard]] const Market& market() const noexcept { return market_; }
     [[nodiscard]] const std::vector<Command>& journal() const noexcept { return journal_; }
 

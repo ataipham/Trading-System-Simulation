@@ -42,6 +42,11 @@ CommandReceipt Market::apply(const Command& command) {
 TradingSession::TradingSession(std::string id, Scenario scenario)
     : id(std::move(id)), scenario(scenario), market_(scenario) {}
 
+bool TradingSession::wouldExceedHistoryLimit(const std::string& requestId) const {
+    constexpr std::size_t maxRecordedRequests = 128;
+    return requests_.size() >= maxRecordedRequests && !requests_.contains(requestId);
+}
+
 const CommandReceipt* TradingSession::execute(const std::string& requestId, const Command& command) {
     const auto [entry, inserted] = requests_.try_emplace(requestId, ProcessedRequest{command, {}});
     if (!inserted) {
