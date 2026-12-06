@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: trading-lab
+    runtime: docker
+    plan: free
+    autoDeployTrigger: 'off'
+    healthCheckPath: /healthz
+    envVars:
+      - key: TRADING_LAB_SECURE_COOKIE
+        value: '1'
