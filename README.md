@@ -92,6 +92,37 @@ Push-Location cmake-build-web/package
 Pop-Location
 ```
 
+### Download the Ubuntu demo from GitHub Actions
+
+Open a successful **Trading Lab checks** run in the **Actions** tab and download `trading-lab-linux-x64.tar.gz` under **Artifacts**. CI extracts that archive and runs the API and browser walkthrough against it before uploading it. On Ubuntu 24.04 x86-64, install the runtime libraries and start the demo from the extracted directory. [CI workflow](.github/workflows/checks.yml)
+
+```bash
+sudo apt-get update
+sudo apt-get install libstdc++6 libjsoncpp25 zlib1g libssl3t64 libc-ares2 libuuid1
+tar -xzf trading-lab-linux-x64.tar.gz
+cd trading-lab
+./trading_lab_server
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and follow the walkthrough below.
+
+### Run the Docker image
+
+```powershell
+docker build -t trading-lab:local .
+docker run --rm -p 127.0.0.1:8080:10000 trading-lab:local
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and run the walkthrough below. The image listens on port `10000` by default and serves the website and API from the same address. Use `/healthz` to check readiness. [Dockerfile](Dockerfile)
+
+### Deploy to Render
+
+1. Push the release commit and wait for the **Trading Lab checks** workflow, including its container job, to pass.
+2. In Render, create a **Blueprint** from the repo and select the branch with that commit. The Blueprint configures one Docker web service on the Free plan, uses `/healthz` and enables secure session cookies behind Render's HTTPS proxy. Later deploys are manual. [Blueprint](render.yaml) · [Render Blueprint reference](https://render.com/docs/blueprint-spec)
+3. Open the service's HTTPS URL and complete the walkthrough. Refresh after the buy, then use a private window to confirm it gets a separate book. Record the verified URL and deployed commit here.
+
+To revert a later release, open **Deploys** for the service and select **Rollback** on a previous successful deploy. Sessions are stored in memory and start fresh after redeploys. [Render rollback instructions](https://render.com/docs/rollbacks)
+
 ## Try the first trade
 
 1. A new session shows two asks, 10 shares at $99.01 and 10 at $99.05.
@@ -102,7 +133,7 @@ Pop-Location
 
 An independent browser session starts with the default price-priority fixture. **Reset simulation** restarts that session's active scenario and clears its book, activity, and replay history.
 
-The server binds to loopback for the local milestone. Books are stored in memory and expire after an hour of inactivity or when the process exits.
+The native server binds to loopback by default. Books are stored in memory and expire after an hour of inactivity or when the process exits. If the browser loses its session, select **Start new simulation** to reopen the default scenario.
 
 ## Develop the frontend
 

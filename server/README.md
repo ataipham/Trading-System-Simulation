@@ -6,9 +6,11 @@
 
 CMake creates `trading_lab_server` when configured with `TRADING_LAB_BUILD_SERVER=ON`. The executable binds to `127.0.0.1:8080` by default, serves `index.html` and assets from `web/dist`, and registers the API routes below. Run it from the repository root to use that default directory. The first command-line argument can supply a different directory. `portFromEnvironment()` reads `PORT` and validates that it is an integer from 1 to 65535. The server limits request bodies to 4,096 bytes. [Build and run instructions](../README.md) · [Server startup](main.cpp)
 
+The Docker image sets `TRADING_LAB_LISTEN_ADDRESS=0.0.0.0` and defaults to `PORT=10000`. When the service is behind an HTTPS proxy, set `TRADING_LAB_SECURE_COOKIE=1` to add the `Secure` flag to session cookies. The Render Blueprint sets this flag for the public service. [Dockerfile](../Dockerfile) · [Render configuration](../render.yaml)
+
 ## Session state
 
-Each active browser session holds a `TradingSession` with a versioned scenario, a market, an ordered journal, and a receipt cache. The market tracks the book, the two seeded sellers, up to 50 recent fills, the total trade count, and the visitor's net position. Drogon finds the session using the `trading_lab_session` cookie with `SameSite=Lax`. The state lives in process memory and expires after an hour of inactivity or when the server exits. A single event loop queues and dispatches both reads and writes in arrival order. [Session and market state](TradingSession.h)
+Each active browser session holds a `TradingSession` with a versioned scenario, a market, an ordered journal, and a receipt cache. The market tracks the book, the two seeded sellers, up to 50 recent fills, the total trade count, and the visitor's net position. Drogon finds the session using the `trading_lab_session` cookie with `HttpOnly` and `SameSite=Lax`. The server rotates the session ID when it creates a simulation for a browser without an active one. The state lives in process memory and expires after an hour of inactivity or when the server exits. A single event loop queues and dispatches both reads and writes in arrival order. [Session and market state](TradingSession.h)
 
 The default `sweep` fixture seeds ten shares at $99.01 and ten at $99.05. The `fifo` fixture seeds both sellers at $99.01 in arrival order. Reset accepts an optional JSON body such as `{"scenario":"fifo"}`. An empty request keeps the active fixture. The browser sends `simulationId` to protect against stale resets and sets `onlyIfUnused` when changing the scenario automatically. A simulation with recorded commands returns `simulationHasActivity` for an automatic switch, so the browser can ask the visitor to apply the scenario. A successful reset replaces the simulation and its journal, changes its ID, and starts new engine counters. [Shared seed](../examples/SweepScenario.h)
 
@@ -44,7 +46,9 @@ Send a JSON object with `Content-Type: application/json` to `POST /api/orders`. 
 }
 ```
 
-The server accepts `NVDA`, sides `buy` and `sell`, and a nonempty request ID up to 100 bytes. `priceTicks` and `quantity` must be positive JSON integers. The maximum price is 9,007,199,254,740,991 and quantity must fit a signed C++ `int`. A cancellation sends `simulationId`, `requestId`, and a positive integer `orderId`. It returns the cancelled quantity and its event sequence. A seeded, missing, or fully filled order returns HTTP 404. [Validation and submission](main.cpp)
+The server accepts `NVDA`, sides `buy` and `sell`, and a nonempty request ID up to 100 bytes. `priceTicks` and `quantity` must be positive JSON integers. The maximum price is 9,007,199,254,740,991 ticks and the maximum quantity is 100,000 shares. A cancellation sends `simulationId`, `requestId`, and a positive integer `orderId`. It returns the cancelled quantity and its event sequence. A seeded, missing, or fully filled order returns HTTP 404. [Validation and submission](main.cpp)
+
+Each run stores up to 128 request IDs for order and cancellation outcomes. At capacity, a new ID receives HTTP 409 with `historyLimit`. The session can still read replay and retry recorded IDs. Reset starts a fresh journal. Each browser session has a limit of 200 API requests per 10-second window, including across resets. HTTP 429 includes `Retry-After: 10`. [Request limits](main.cpp) · [Receipt cache](TradingSession.cpp)
 
 Keep the request ID and command fields when retrying an order or cancellation. Within the same simulation, a matching retry returns the original outcome. Reusing the ID for different order fields or a different command type returns HTTP 409 with `code: "requestIdConflict"`. A replaced simulation returns HTTP 409 with `code: "simulationChanged"`. [Receipt cache](TradingSession.cpp)
 
