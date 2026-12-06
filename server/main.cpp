@@ -29,6 +29,9 @@ using Reply = std::function<void(const HttpResponsePtr&)>;
 
 constexpr char symbol[] = "NVDA";
 constexpr char sessionKey[] = "nvdaSimulation";
+constexpr char sessionCookie[] = "trading_lab_session";
+constexpr char rateLimitKey[] = "apiRateLimit";
+constexpr int maxOrderQuantity = 100'000;
 constexpr int apiVersion = 1;
 constexpr PriceTicks maxSafeJsonInteger = 9'007'199'254'740'991;
 
@@ -44,6 +47,11 @@ struct ServerMetrics {
 
 ServerMetrics metrics;
 std::filesystem::path documentRoot;
+
+struct RequestWindow {
+    std::chrono::steady_clock::time_point started;
+    unsigned count = 0;
+};
 
 /**
  * @brief Builds an API response with JSON content and caching disabled.
@@ -72,6 +80,30 @@ HttpResponsePtr errorResponse(drogon::HttpStatusCode status, const char* message
         body["code"] = code;
     }
     return jsonResponse(body, status);
+}
+
+HttpResponsePtr sessionRequired() {
+    return errorResponse(drogon::k401Unauthorized,
+                         "Your session is unavailable. Start a new simulation.",
+                         "sessionRequired");
+}
+
+// Store the rate window on the browser session so resetting its book keeps the limit.
+bool allowApiRequest(const HttpRequestPtr& request) {
+    constexpr auto windowDuration = std::chrono::seconds(10);
+    constexpr unsigned requestsPerWindow = 200;
+    const auto now = std::chrono::steady_clock::now();
+    bool allowed = false;
+    request->session()->modify<RequestWindow>(rateLimitKey, [&](auto& window) {
+        if (window.count == 0 || now - window.started >= windowDuration) {
+            window = RequestWindow{now};
+        }
+        if (window.count < requestsPerWindow) {
+            ++window.count;
+            allowed = true;
+        }
+    });
+    return allowed;
 }
 
 const char* sideName(OrderType side) {
@@ -229,6 +261,8 @@ void startSession(const HttpRequestPtr& request, Reply&& reply) {
     if (!simulation) {
         simulation = std::make_shared<TradingSession>(drogon::utils::getUuid(), Scenario::Sweep);
         request->session()->insert(sessionKey, simulation);
+        // Replace an expired or client-supplied cookie before it gains a market.
+        request->session()->changeSessionIdToClient();
     }
     reply(jsonResponse(snapshotJson(*simulation, simulation->market())));
 }
@@ -243,7 +277,7 @@ void startSession(const HttpRequestPtr& request, Reply&& reply) {
 void resetSession(const HttpRequestPtr& request, Reply&& reply) {
     const auto simulation = getTradingSession(request);
     if (!simulation) {
-        reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
+        reply(sessionRequired());
         return;
     }
 
@@ -299,7 +333,7 @@ void readBook(const HttpRequestPtr& request, Reply&& reply) {
     if (const auto simulation = getTradingSession(request)) {
         reply(jsonResponse(snapshotJson(*simulation, simulation->market())));
     } else {
-        reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
+        reply(sessionRequired());
     }
 }
 
@@ -316,7 +350,7 @@ bool isInteger(const Json::Value& value) {
 void submitCommand(const HttpRequestPtr& request, const Reply& reply, bool cancellation) {
     const auto simulation = getTradingSession(request);
     if (!simulation) {
-        reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
+        reply(sessionRequired());
         return;
     }
 
@@ -362,14 +396,19 @@ void submitCommand(const HttpRequestPtr& request, const Reply& reply, bool cance
             reply(errorResponse(drogon::k400BadRequest, "Enter a positive whole number of cents."));
             return;
         }
-        if (!isInteger(quantity) || !quantity.isInt() || quantity.asInt() <= 0) {
-            reply(errorResponse(drogon::k400BadRequest, "Enter a positive whole number of shares."));
+        if (!isInteger(quantity) || !quantity.isInt() || quantity.asInt() <= 0 || quantity.asInt() > maxOrderQuantity) {
+            reply(errorResponse(drogon::k400BadRequest, "Enter a whole number of shares from 1 to 100,000."));
             return;
         }
         command = Place{side == "buy" ? OrderType::Buy : OrderType::Sell, price.asInt64(), quantity.asInt()};
     }
 
     const auto key = requestId.asString();
+    if (simulation->wouldExceedHistoryLimit(key)) {
+        reply(errorResponse(drogon::k409Conflict, "This run reached its history limit. Reset the simulation to trade again.",
+                            "historyLimit"));
+        return;
+    }
     const auto* receipt = simulation->execute(key, command);
     if (!receipt) {
         reply(errorResponse(drogon::k409Conflict, "This request ID was already used for a different command.",
@@ -398,7 +437,7 @@ void cancelOrder(const HttpRequestPtr& request, Reply&& reply) {
 void readReplay(const HttpRequestPtr& request, Reply&& reply) {
     const auto simulation = getTradingSession(request);
     if (!simulation) {
-        reply(errorResponse(drogon::k401Unauthorized, "Start a simulation session first."));
+        reply(sessionRequired());
         return;
     }
 
@@ -538,6 +577,19 @@ void enqueue(const HttpRequestPtr& request, Reply&& reply) {
             reply(response);
         };
         try {
+            const auto cookie = request->getCookie(sessionCookie);
+            // Drogon briefly keeps the old ID mapped during a rotation.
+            if (!cookie.empty() && cookie != request->session()->sessionId()) {
+                finish(sessionRequired());
+                return;
+            }
+            if (!allowApiRequest(request)) {
+                auto response = errorResponse(drogon::k429TooManyRequests, "Too many requests. Try again in 10 seconds.",
+                                              "rateLimited");
+                response->addHeader("Retry-After", "10");
+                finish(response);
+                return;
+            }
             Handler(request, Reply{finish});
         } catch (const std::exception& error) {
             std::cerr << error.what() << '\n';
@@ -568,7 +620,7 @@ unsigned short portFromEnvironment() {
 }
 
 /**
- * @brief Registers the API, configures sessions and assets, and starts Drogon on loopback.
+ * @brief Registers the API, configures sessions and assets, and starts Drogon.
  * @param argc Number of command-line arguments.
  * @param argv Command-line arguments. The optional first argument sets the asset directory.
  * @return Zero after normal shutdown, or one if a standard exception escapes.
@@ -576,7 +628,18 @@ unsigned short portFromEnvironment() {
 int main(int argc, char** argv) {
     try {
         const auto port = portFromEnvironment();
+        const auto* listen = std::getenv("TRADING_LAB_LISTEN_ADDRESS");
+        const std::string address = listen ? listen : "127.0.0.1";
+        const auto* secure = std::getenv("TRADING_LAB_SECURE_COOKIE");
         auto& app = drogon::app();
+        if (secure && std::string_view(secure) == "1") {
+            app.registerPreSendingAdvice([](const auto&, const HttpResponsePtr& response) {
+                if (auto cookie = response->getCookie(sessionCookie)) {
+                    cookie.setSecure(true);
+                    response->addCookie(std::move(cookie));
+                }
+            });
+        }
         documentRoot = argc > 1 ? argv[1] : "web/dist";
         app.registerHandler("/healthz", &health, {drogon::Get});
         app.registerHandler("/api/session", &enqueue<startSession>, {drogon::Post});
@@ -589,12 +652,12 @@ int main(int argc, char** argv) {
 
         // Synchronous handlers on one event loop apply commands in dispatch order.
         app.setThreadNum(1)
-            .enableSession(3600, drogon::Cookie::SameSite::kLax, "trading_lab_session")
+            .enableSession(3600, drogon::Cookie::SameSite::kLax, sessionCookie)
             .setClientMaxBodySize(4096)
             .setDocumentRoot(documentRoot.string())
             .setHomePage("index.html")
-            .addListener("127.0.0.1", port);
-        std::cout << "Trading Lab listening at http://127.0.0.1:" << port << std::endl;
+            .addListener(address, port);
+        std::cout << "Trading Lab listening at http://" << address << ':' << port << std::endl;
         app.run();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
