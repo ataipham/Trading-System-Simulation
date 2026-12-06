@@ -221,7 +221,7 @@ function ReplayControls({ history, step, frame, onStep }: {
 /** Renders the NVDA terminal and owns its session, form, and feedback state. */
 function TradingLab() {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
-  const [connection, setConnection] = useState<'connecting' | 'ready' | 'offline'>('connecting')
+  const [connection, setConnection] = useState<'connecting' | 'ready' | 'offline' | 'expired'>('connecting')
   const [side, setSide] = useState<Side>('buy')
   const [price, setPrice] = useState(defaultPrice)
   const [quantity, setQuantity] = useState(defaultQuantity)
@@ -261,6 +261,7 @@ function TradingLab() {
     if (next.simulationId !== snapshot?.simulationId) {
       setSelectedFill(null)
       setScenario(next.scenario)
+      setReplay(null)
     }
     setReceipt(current => current?.simulationId === next.simulationId ? current : null)
     if (retryCommand && retryCommand.simulationId !== next.simulationId) {
@@ -284,13 +285,21 @@ function TradingLab() {
       setConnection('ready')
     } catch (failure) {
       setConnection('offline')
-      setError(failure instanceof IncompatibleServerError
+      setError(failure instanceof ApiError || failure instanceof IncompatibleServerError
         ? failure.message
         : 'Could not reach the simulator. Reconnect to try again.')
     }
   }
 
   useEffect(() => { void connect() }, [])
+
+  function markExpired(failure: unknown) {
+    if (!(failure instanceof ApiError) || failure.status !== 401) return false
+    setConnection('expired')
+    setError(failure.message)
+    rememberCommand(null)
+    return true
+  }
 
   /**
    * Switches a fresh book immediately or explicitly replaces an active run.
@@ -310,7 +319,11 @@ function TradingLab() {
         await refreshAfterRejection()
       } else if (failure instanceof ApiError && failure.code === 'simulationChanged') {
         await refreshAfterRejection(failure.message)
-      } else {
+      } else if (!markExpired(failure)) {
+        if (failure instanceof ApiError && failure.status === 429) {
+          setError(failure.message)
+          return
+        }
         setConnection('offline')
         setError(failure instanceof IncompatibleServerError
           ? failure.message
@@ -365,9 +378,11 @@ function TradingLab() {
       applySnapshot(await readBook())
       setConnection('ready')
       setError(message)
-    } catch {
-      setConnection('offline')
-      setError(`${message} Reconnect to refresh the book.`.trimStart())
+    } catch (failure) {
+      if (!markExpired(failure)) {
+        setConnection('offline')
+        setError(`${message} Reconnect to refresh the book.`.trimStart())
+      }
     }
   }
 
@@ -386,12 +401,17 @@ function TradingLab() {
       applySnapshot(await readBook())
       setConnection('ready')
     } catch (failure) {
+      if (markExpired(failure)) return
+      if (!accepted && failure instanceof ApiError && failure.status === 429) {
+        setError(failure.message)
+        return
+      }
       if (!accepted && failure instanceof ApiError && (failure.code === 'simulationChanged' || failure.status === 404)) {
         rememberCommand(null)
         await refreshAfterRejection(failure.message)
       } else if (!accepted && failure instanceof ApiError && failure.status < 500 && failure.status !== 408) {
         rememberCommand(null)
-        setConnection(failure.status === 401 ? 'offline' : 'ready')
+        setConnection('ready')
         setError(failure.message)
       } else {
         setConnection('offline')
@@ -421,9 +441,9 @@ function TradingLab() {
     } catch (failure) {
       if (failure instanceof ApiError && failure.code === 'simulationChanged') {
         await refreshAfterRejection(failure.message)
-      } else {
+      } else if (!markExpired(failure)) {
         setConnection('offline')
-        setError('Could not load the book. Reconnect to try again.')
+        setError(failure instanceof ApiError ? failure.message : 'Could not load the book. Reconnect to try again.')
       }
     } finally {
       setPending(null)
@@ -435,7 +455,7 @@ function TradingLab() {
   const maxDepth = view
     ? [...view.bids, ...view.asks].reduce((max, level) => Math.max(max, level.quantity), 1)
     : 1
-  const connectionLabel = { connecting: 'Connecting', ready: 'Connected', offline: 'Disconnected' }[connection]
+  const connectionLabel = { connecting: 'Connecting', ready: 'Connected', offline: 'Disconnected', expired: 'Session expired' }[connection]
 
   return (
     <>
@@ -544,8 +564,9 @@ function TradingLab() {
               {retryCommand && retryCommand.simulationId === snapshot?.simulationId && !replay && !busy && <button className="secondary-button reconnect" type="button"
                 disabled={connection === 'connecting'}
                 onClick={() => void executeCommand(retryCommand)}>Retry {retryCommand.kind === 'place' ? 'order' : 'cancellation'}</button>}
-              {connection === 'offline' && <button className="secondary-button reconnect" type="button" disabled={busy}
-                onClick={() => void connect()}>Reconnect</button>}
+              {(connection === 'offline' || connection === 'expired') &&
+                <button className="secondary-button reconnect" type="button" disabled={busy}
+                  onClick={() => void connect()}>{connection === 'expired' ? 'Start new simulation' : 'Reconnect'}</button>}
             </form>
             {!replay && receipt && ('cancelledQuantity' in receipt
               ? <p className="receipt" role="status">Cancelled {number.format(receipt.cancelledQuantity)} shares from order #{receipt.orderId}.</p>

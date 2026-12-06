@@ -81,7 +81,7 @@ button:focus-visible, .option:has(input:focus-visible), .ticket h2:focus-visible
   background: currentColor;
 }
 .connection.ready { color: var(--buy); }
-.connection.offline { color: var(--sell); }
+.connection.offline, .connection.expired { color: var(--sell); }
 .secondary-button {
   min-height: 40px;
   padding-inline: 12px;
