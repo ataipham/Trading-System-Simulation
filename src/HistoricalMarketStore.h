@@ -40,6 +40,7 @@ struct HistoricalDayData {
 
 class HistoricalMarketStore {
 public:
+    // Pin the current generation for this reader's lifetime, or open a standalone snapshot.
     explicit HistoricalMarketStore(const std::filesystem::path& snapshot);
 
     [[nodiscard]] std::vector<HistoricalDay> availableDays() const;
@@ -53,7 +54,9 @@ private:
     struct CloseDatabase {
         void operator()(sqlite3* database) const noexcept;
     };
-    std::unique_ptr<sqlite3, CloseDatabase> database_;
+    using Database = std::unique_ptr<sqlite3, CloseDatabase>;
+    static Database openReadOnly(const std::filesystem::path& path);
+    Database database_;
 };
 
 }

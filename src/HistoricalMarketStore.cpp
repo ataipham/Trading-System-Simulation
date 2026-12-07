@@ -69,15 +69,36 @@ void HistoricalMarketStore::CloseDatabase::operator()(sqlite3* database) const n
     sqlite3_close(database);
 }
 
-HistoricalMarketStore::HistoricalMarketStore(const std::filesystem::path& snapshot) {
+HistoricalMarketStore::Database HistoricalMarketStore::openReadOnly(const std::filesystem::path& snapshot) {
     const auto path = snapshot.u8string();
     sqlite3* raw = nullptr;
     const int result = sqlite3_open_v2(reinterpret_cast<const char*>(path.c_str()), &raw,
                                        SQLITE_OPEN_READONLY, nullptr);
-    database_.reset(raw);
+    Database database(raw);
     if (result != SQLITE_OK) {
         throw std::runtime_error(std::string("Cannot open history snapshot: ") +
                                  (raw ? sqlite3_errmsg(raw) : sqlite3_errstr(result)));
+    }
+
+    return database;
+}
+
+HistoricalMarketStore::HistoricalMarketStore(const std::filesystem::path& snapshot) {
+    auto directory = snapshot;
+    directory += ".snapshots";
+    const auto manifest = directory / "current.sqlite";
+    if (std::filesystem::exists(manifest)) {
+        const auto catalog = openReadOnly(manifest);
+        sqlite3_busy_timeout(catalog.get(), 5000);
+        // Keep the SELECT active until the file is open. Publication and cleanup
+        // can then retire this generation without racing a reader opening it.
+        const Statement current(catalog.get(), "SELECT generation FROM current_snapshot");
+        if (!current.next() || current.integer(0) <= 0) {
+            throw std::runtime_error("Invalid history snapshot generation");
+        }
+        database_ = openReadOnly(directory / (std::to_string(current.integer(0)) + ".sqlite"));
+    } else {
+        database_ = openReadOnly(snapshot);
     }
 
     const Statement id(database_.get(), "PRAGMA application_id");
