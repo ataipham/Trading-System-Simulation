@@ -168,6 +168,28 @@ cmake --build cmake-build-engine --parallel 4
 ctest --test-dir cmake-build-engine --output-on-failure
 ```
 
+## Import BTC/USDT practice data
+
+H1 provides an administrator import command and a C++ inspector for the resulting SQLite snapshot. The importer uses Python **3.11+**. To build the inspector, install the SQLite development library, `mingw-w64-ucrt-x86_64-sqlite3` in MSYS2 UCRT64 or `libsqlite3-dev` on Ubuntu.
+
+From the repository root in PowerShell, build the inspector and run the offline checks.
+
+```powershell
+$env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+cmake -S . -B cmake-build-history -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_HISTORY=ON -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64
+cmake --build cmake-build-history --parallel 4
+ctest --test-dir cmake-build-history --output-on-failure -R historical_market_import
+```
+
+Import the latest 90 complete UTC days with published Binance Vision archives. The first run transfers the compressed trade archives. The importer verifies each archive's SHA-256 checksum and stores one row per minute with trades. Rerun the same command to refresh the snapshot. It reuses verified days with matching checksums and can resume from the sibling `.importing` database after an interrupted run. When all 90 days are ready, it replaces the published snapshot.
+
+```powershell
+python tools/import_market_history.py --output build/market-history/btcusdt.sqlite
+.\cmake-build-history\history_inspect.exe build/market-history/btcusdt.sqlite
+```
+
+Pass an ISO UTC date to the inspector to print its candles. To inspect an earlier version of that date still in the snapshot, also pass its archive SHA-256 from the catalog. The minute is measured from midnight UTC, timestamps are Unix microseconds, and prices and BTC volume use integer units of `10⁻⁸`. The open price is the first trade price. For a reproducible import, pass `--end-date YYYY-MM-DD`. To use previously downloaded archives and their `.CHECKSUM` files, pass `--archives DIRECTORY` as well. [Binance Vision archive format and checksums](https://github.com/binance/binance-public-data#data-information)
+
 ## Benchmark the engine
 
 ```powershell

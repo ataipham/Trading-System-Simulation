@@ -32,6 +32,27 @@ if(TRADING_LAB_BUILD_BENCHMARK)
     target_link_libraries(order_benchmark PRIVATE matching_engine)
 endif()
 
+option(TRADING_LAB_BUILD_HISTORY "Build the historical market data reader and inspector" OFF)
+if(TRADING_LAB_BUILD_HISTORY)
+    find_package(SQLite3 3.37 REQUIRED)
+    if(NOT TARGET SQLite3::SQLite3)
+        add_library(SQLite3::SQLite3 ALIAS SQLite::SQLite3)
+    endif()
+    add_library(historical_market_store src/HistoricalMarketStore.cpp)
+    target_include_directories(historical_market_store PUBLIC src)
+    target_link_libraries(historical_market_store PRIVATE SQLite3::SQLite3)
+
+    add_executable(history_inspect tools/inspect_market_history.cpp)
+    target_link_libraries(history_inspect PRIVATE historical_market_store)
+
+    if(BUILD_TESTING)
+        find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+        add_test(NAME historical_market_import
+            COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test/test_market_history.py"
+                "$<TARGET_FILE:history_inspect>")
+    endif()
+endif()
+
 option(TRADING_LAB_BUILD_SERVER "Build the Drogon HTTP server" OFF)
 if(TRADING_LAB_BUILD_SERVER)
     find_package(Drogon 1.9 CONFIG QUIET)
