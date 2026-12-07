@@ -37,11 +37,11 @@ The example buy's receipt reports the two fills and the five-share remainder.
 
 ## Quick start on Windows
 
-If you already built the project and have both `cmake-build-web/trading_lab_server.exe` and `web/dist/index.html`, open PowerShell in the repository root, the folder that contains this README.
+If you already built the project and have both `build/web/trading_lab_server.exe` and `web/dist/index.html`, open PowerShell in the repository root, the folder that contains this README.
 
 ```powershell
 $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
-.\cmake-build-web\trading_lab_server.exe
+.\build\web\trading_lab_server.exe
 ```
 
 Wait for `Trading Lab listening at http://127.0.0.1:8080`, then open [http://127.0.0.1:8080](http://127.0.0.1:8080). Keep PowerShell open while using the app. Press **Ctrl+C** in that terminal to stop the server.
@@ -65,18 +65,20 @@ Back in **PowerShell**, run the following from the repository root. Run each com
 
 ```powershell
 $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
-cmake -S . -B cmake-build-web -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_SERVER=ON -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64 -DCMAKE_C_COMPILER=C:/msys64/ucrt64/bin/gcc.exe -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
-cmake --build cmake-build-web --parallel 4
+cmake -S . -B build/web -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_SERVER=ON -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64 -DCMAKE_C_COMPILER=C:/msys64/ucrt64/bin/gcc.exe -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
+cmake --build build/web --parallel 4
 npm.cmd --prefix web ci
 npm.cmd --prefix web run build
 ```
 
 The first build can take a few minutes. CMake downloads GoogleTest and, if needed, Drogon and its Trantor submodule from GitHub. npm installs the frontend dependencies from the lockfile. For an offline C++ build with the sources already on disk, point CMake to them with `FETCHCONTENT_SOURCE_DIR_DROGON` and `FETCHCONTENT_SOURCE_DIR_GOOGLETEST`.
 
+Each CMake configuration uses its own directory under `build/`. In CLion, set the Debug profile's **Build directory** to `build/debug` under **Settings → Build, Execution, Deployment → CMake**.
+
 Start the app in the same PowerShell window.
 
 ```powershell
-.\cmake-build-web\trading_lab_server.exe
+.\build\web\trading_lab_server.exe
 ```
 
 Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
@@ -86,8 +88,8 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080).
 After building the frontend and server, use CMake to put the executable and static assets in one directory. Run the server from that directory so it finds the packaged assets. Keep the MSYS2 UCRT64 runtime on `PATH`.
 
 ```powershell
-cmake --install cmake-build-web --prefix cmake-build-web/package --component demo
-Push-Location cmake-build-web/package
+cmake --install build/web --prefix build/web/package --component demo
+Push-Location build/web/package
 .\trading_lab_server.exe
 Pop-Location
 ```
@@ -149,8 +151,8 @@ Open the URL printed by Vite, usually [http://127.0.0.1:5173](http://127.0.0.1:5
 
 ```powershell
 $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
-.\cmake-build-web\untitled2.exe
-ctest --test-dir cmake-build-web --output-on-failure
+.\build\web\untitled2.exe
+ctest --test-dir build/web --output-on-failure
 npm.cmd --prefix web run typecheck
 ```
 
@@ -162,10 +164,10 @@ The console executable runs the same seeded trade as the website. To build just 
 
 ```powershell
 $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
-cmake -S . -B cmake-build-engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_SERVER=OFF -DCMAKE_C_COMPILER=C:/msys64/ucrt64/bin/gcc.exe -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
-cmake --build cmake-build-engine --parallel 4
-.\cmake-build-engine\untitled2.exe
-ctest --test-dir cmake-build-engine --output-on-failure
+cmake -S . -B build/engine -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_SERVER=OFF -DCMAKE_C_COMPILER=C:/msys64/ucrt64/bin/gcc.exe -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
+cmake --build build/engine --parallel 4
+.\build\engine\untitled2.exe
+ctest --test-dir build/engine --output-on-failure
 ```
 
 ## Import BTC/USDT practice data
@@ -176,17 +178,21 @@ From the repository root in PowerShell, build the inspector and run the offline 
 
 ```powershell
 $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
-cmake -S . -B cmake-build-history -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_HISTORY=ON -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64
-cmake --build cmake-build-history --parallel 4
-ctest --test-dir cmake-build-history --output-on-failure -R historical_market_import
+cmake -S . -B build/history -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_HISTORY=ON -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64
+cmake --build build/history --parallel 4
+ctest --test-dir build/history --output-on-failure -R historical_market_import
 ```
 
-Import the latest 90 complete UTC days with published Binance Vision archives. The first run transfers the compressed trade archives. The importer verifies each archive's SHA-256 checksum and stores one row per minute with trades. Rerun the same command to refresh the snapshot. It reuses verified days with matching checksums and can resume from the sibling `.importing` database after an interrupted run. When all 90 days are ready, it replaces the published snapshot.
+Import the latest 90 complete UTC days with published Binance Vision archives. The importer copies each ZIP into a temporary file, verifies its SHA-256 checksum, and reads the trades from that copy. It stores one row per minute with trades. Rerun the same command to refresh the snapshot. It reuses verified days with matching checksums and can resume from the sibling `.importing` database after an interrupted run.
 
 ```powershell
 python tools/import_market_history.py --output build/market-history/btcusdt.sqlite
-.\cmake-build-history\history_inspect.exe build/market-history/btcusdt.sqlite
+.\build\history\history_inspect.exe build/market-history/btcusdt.sqlite
 ```
+
+Keep passing the original `--output` path to the importer and C++ inspector. The first import writes a standalone database at that path. After a refresh changes the data, the importer writes a numbered database under `btcusdt.sqlite.snapshots/` and switches its small SQLite manifest once all 90 days are ready. Existing readers keep their snapshot and new readers open the published version. The original database stays available. Later imports remove retired numbered files when the operating system allows it.
+
+To open the latest data in a generic SQLite tool or copy a standalone snapshot for deployment, use the database path printed on the importer's final line.
 
 Pass an ISO UTC date to the inspector to print its candles. To inspect an earlier version of that date still in the snapshot, also pass its archive SHA-256 from the catalog. The minute is measured from midnight UTC, timestamps are Unix microseconds, and prices and BTC volume use integer units of `10⁻⁸`. The open price is the first trade price. For a reproducible import, pass `--end-date YYYY-MM-DD`. To use previously downloaded archives and their `.CHECKSUM` files, pass `--archives DIRECTORY` as well. [Binance Vision archive format and checksums](https://github.com/binance/binance-public-data#data-information)
 
@@ -194,9 +200,9 @@ Pass an ISO UTC date to the inspector to print its candles. To inspect an earlie
 
 ```powershell
 $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
-cmake -S . -B cmake-build-benchmark -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_BENCHMARK=ON -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
-cmake --build cmake-build-benchmark --target order_benchmark --parallel 4
-.\cmake-build-benchmark\order_benchmark.exe 6000 9
+cmake -S . -B build/benchmark -G Ninja -DCMAKE_BUILD_TYPE=Release -DTRADING_LAB_BUILD_BENCHMARK=ON -DCMAKE_CXX_COMPILER=C:/msys64/ucrt64/bin/g++.exe
+cmake --build build/benchmark --target order_benchmark --parallel 4
+.\build\benchmark\order_benchmark.exe 6000 9
 ```
 
 The benchmark checks that the production book and the ordered-map alternative return the same receipts and ordered resting orders after every command. The production book stores sorted price levels in vectors and looks up open orders by ID in a hash table. The ordered-map alternative scans for cancellations. Each workload uses seed `104729` and 6,000 timed commands. Initial orders and one warm-up pass are outside the reported results. Rates and per-command latency are sampled in separate passes. The command above reports the median of nine trials. The table takes the median of six such runs.
@@ -218,11 +224,11 @@ The browser measurement uses a local server and the default 25-share buy. Run `n
 
 | Symptom | What to do |
 | --- | --- |
-| The build completed and no URL appeared. | Start `.\cmake-build-web\trading_lab_server.exe`, then open port `8080`. |
+| The build completed and no URL appeared. | Start `.\build\web\trading_lab_server.exe`, then open port `8080`. |
 | Windows reports a missing DLL or exits immediately. | Put `C:\msys64\ucrt64\bin` at the front of `PATH` in the same PowerShell window, then start the executable again. |
 | The server cannot serve the page. | Launch it from the repository root and check that `web/dist/index.html` exists. If it is missing, run the frontend build. The server also accepts a frontend directory as its first argument. |
 | Vite opens, but the page says **Disconnected**. | Start the C++ server on port `8080`, then click **Reconnect**. Vite's proxy expects that port. |
-| The page says it needs the current Trading Lab server. | Stop the old server, rebuild with `cmake --build cmake-build-web --parallel 4`, start the updated executable, and refresh. |
+| The page says it needs the current Trading Lab server. | Stop the old server, rebuild with `cmake --build build/web --parallel 4`, start the updated executable, and refresh. |
 | Port `8080` is already in use. | Close the other server, or set `$env:PORT = "8081"` before launching. Open `http://127.0.0.1:8081` for that run. Update `web/vite.config.ts` if you also want Vite to use the alternate port. |
 | CMake reports a generator or compiler mismatch. | Choose a fresh build directory. CMake remembers the generator and compiler in the cache. |
 | CMake mentions Doxygen or a deprecation warning, then continues compiling. | Build progress can continue past these notices. Check for an actual error or a nonzero exit code. |

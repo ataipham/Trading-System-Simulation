@@ -82,7 +82,7 @@ The server writes one JSON line to stderr for every order or cancellation reply.
 From the repository root, run the built server with the MSYS2 UCRT64 runtime on `PATH`. [Windows startup](../README.md#quick-start-on-windows)
 
 ```powershell
-.\cmake-build-web\trading_lab_server.exe 2> trading-lab-server.log
+.\build\web\trading_lab_server.exe 2> trading-lab-server.log
 # In a second window, look for a rejection around sequence 9.
 Get-Content trading-lab-server.log | Where-Object {
     $_ -match '"sequence":9[,}]' -and $_ -match '"status":[45]\d{2}'
