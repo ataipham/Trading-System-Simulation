@@ -110,22 +110,20 @@ class ArchiveSource:
 
     def verified_path(self, day, checksum, temporary):
         name = archive_name(day)
+        path = temporary / name
+
+        def copy_archive(source):
+            digest = hashlib.sha256()
+            with source, path.open("wb") as archive:
+                while chunk := source.read(1024 * 1024):
+                    archive.write(chunk)
+                    digest.update(chunk)
+            return digest.hexdigest()
+
         if self.directory is not None:
-            path = self.directory / name
-            with path.open("rb") as archive:
-                digest = hashlib.file_digest(archive, "sha256").hexdigest()
+            digest = copy_archive((self.directory / name).open("rb"))
         else:
-            path = temporary / name
-
-            def download():
-                digest = hashlib.sha256()
-                with urlopen(f"{ARCHIVE_URL}/{name}", timeout=30) as response, path.open("wb") as archive:
-                    while chunk := response.read(1024 * 1024):
-                        digest.update(chunk)
-                        archive.write(chunk)
-                return digest.hexdigest()
-
-            digest = with_download_retries(download)
+            digest = with_download_retries(lambda: copy_archive(urlopen(f"{ARCHIVE_URL}/{name}", timeout=30)))
         if digest != checksum:
             raise ValueError(f"SHA-256 mismatch for {name}")
         return path
@@ -241,6 +239,57 @@ def open_published(path):
     return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
 
 
+def active_generation(manifest):
+    if not manifest.exists():
+        return 0  # A standalone snapshot from the first import or an older release.
+    # The importer can recover SQLite's journal after an interrupted pointer update.
+    with closing(sqlite3.connect(manifest.resolve().as_uri() + "?mode=rw", uri=True)) as database:
+        row = database.execute("SELECT generation FROM current_snapshot").fetchone()
+        if row is None or row[0] <= 0:
+            raise ValueError("Invalid history snapshot generation")
+        return row[0]
+
+
+def publish_generation(staging, output, manifest, generation):
+    if generation == 0 and not output.exists():
+        staging.replace(output)
+        return output
+
+    directory = manifest.parent
+    directory.mkdir(exist_ok=True)
+    next_generation = generation + 1
+    destination = directory / f"{next_generation}.sqlite"
+    staging.replace(destination)
+
+    if generation == 0:
+        # Readers can start on the standalone snapshot until the entire manifest is ready.
+        with TemporaryDirectory(dir=directory) as temporary:
+            initial = Path(temporary) / "current.sqlite"
+            with closing(sqlite3.connect(initial)) as database, database:
+                database.execute(
+                    "CREATE TABLE current_snapshot (generation INTEGER NOT NULL CHECK (generation > 0)) STRICT"
+                )
+                database.execute("INSERT INTO current_snapshot VALUES (?)", (next_generation,))
+            initial.replace(manifest)
+    else:
+        with closing(sqlite3.connect(manifest)) as database, database:
+            database.execute("UPDATE current_snapshot SET generation = ?", (next_generation,))
+    return destination
+
+
+def clean_retired_generations(directory, active):
+    # Windows keeps files in use by an older reader. Retry on the next import.
+    for path in directory.glob("*.sqlite"):
+        match = re.fullmatch(r"([1-9][0-9]*)\.sqlite", path.name)
+        if match and int(match[1]) < active:
+            try:
+                path.unlink(missing_ok=True)
+            except PermissionError:
+                continue
+            except OSError as error:
+                print(f"Could not remove retired snapshot {path}: {error}", file=sys.stderr)
+
+
 def validate_schema(database):
     if (database.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
             or database.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION):
@@ -295,14 +344,18 @@ def publish_snapshot(output, source, end_date, workers):
 
         dates = date_checksums(source, end_date, workers)
         catalog = [(day.isoformat(), checksum) for day, checksum in dates]
-        with (closing(open_published(output)) if output.exists() else nullcontext()) as published:
+        manifest = output.with_name(output.name + ".snapshots") / "current.sqlite"
+        generation = active_generation(manifest)
+        active = manifest.parent / f"{generation}.sqlite" if generation else output
+        with (closing(open_published(active)) if generation or output.exists() else nullcontext()) as published:
             if published is not None:
                 validate_schema(published)
                 current = list(published.execute(
                     "SELECT utc_date, dataset_version FROM recent_days ORDER BY utc_date"
                 ))
                 if current == catalog:
-                    print(f"Snapshot is up to date through {catalog[-1][0]}: {output}")
+                    clean_retired_generations(manifest.parent, generation)
+                    print(f"Snapshot is up to date through {catalog[-1][0]}: {active}")
                     return
             with closing(sqlite3.connect(staging)) as database:
                 if database.execute("PRAGMA application_id").fetchone()[0] == 0:
@@ -320,8 +373,10 @@ def publish_snapshot(output, source, end_date, workers):
                     database.execute(
                         "DELETE FROM dataset_versions WHERE utc_date NOT IN (SELECT utc_date FROM recent_days)"
                     )
-        staging.replace(output)
-        print(f"Published {len(catalog)} days from {catalog[0][0]} through {catalog[-1][0]}: {output}")
+        active = publish_generation(staging, output, manifest, generation)
+        if active != output:
+            clean_retired_generations(manifest.parent, generation + 1)
+        print(f"Published {len(catalog)} days from {catalog[0][0]} through {catalog[-1][0]}: {active}")
 
 
 def main():

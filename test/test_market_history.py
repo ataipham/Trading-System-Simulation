@@ -1,5 +1,6 @@
 """Exercise the importer CLI and C++ reader using fixed local trade archives."""
 
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
@@ -8,10 +9,14 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 
 IMPORTER = Path(__file__).resolve().parents[1] / "tools" / "import_market_history.py"
+sys.path.insert(0, str(IMPORTER.parent))
+import import_market_history as history
+
 INSPECTOR = Path(sys.argv.pop(1)).resolve()
 LATEST = date(2025, 2, 28)
 EARLIEST = date(2024, 12, 1)
@@ -155,6 +160,49 @@ class MarketHistoryImport(unittest.TestCase):
     def test_reader_does_not_create_a_missing_snapshot(self):
         self.inspect(succeeds=False)
         self.assertFalse(self.snapshot.exists())
+
+    def test_publish_while_previous_generations_are_open(self):
+        self.import_fixtures()
+        tomorrow = LATEST + timedelta(days=1)
+        following = tomorrow + timedelta(days=1)
+        for day in (tomorrow, following):
+            write_archive(self.archives, day, TRADES[:1])
+
+        def latest(connection):
+            return connection.execute("SELECT max(utc_date) FROM recent_days").fetchone()[0]
+
+        with closing(history.open_published(self.snapshot)) as original:
+            self.import_fixtures(tomorrow)
+            self.assertEqual(latest(original), str(LATEST))
+            self.assertEqual(self.inspect()[0], f"Latest UTC date: {tomorrow}")
+            directory = self.snapshot.with_name(self.snapshot.name + ".snapshots")
+            with closing(history.open_published(directory / "current.sqlite")) as manifest:
+                generation, = manifest.execute("SELECT generation FROM current_snapshot").fetchone()
+            previous = directory / f"{generation}.sqlite"
+            with closing(history.open_published(previous)) as reader:
+                self.import_fixtures(following)
+                self.assertEqual(latest(reader), str(tomorrow))
+                self.assertEqual(latest(original), str(LATEST))
+                self.assertEqual(self.inspect()[0], f"Latest UTC date: {following}")
+
+        self.assertIn("Snapshot is up to date", self.import_fixtures(following).stdout)
+        self.assertFalse(previous.exists())
+
+    def test_local_archive_replaced_after_verification(self):
+        day = MICROSECOND_DAY
+        source = history.ArchiveSource(self.archives)
+        checksum = source.checksum(day)
+        parse = history.aggregate_day
+
+        def replace_original_then_parse(verified, utc_day):
+            write_archive(self.archives, day, [((10, 4, 10), 1, "101", "0.1")])
+            self.assertNotEqual(source.checksum(day), checksum)
+            self.assertEqual(hashlib.sha256(verified.read_bytes()).hexdigest(), checksum)
+            return parse(verified, utc_day)
+
+        with patch.object(history, "aggregate_day", side_effect=replace_original_then_parse):
+            candles = history.prepare_day(source, day, checksum, self.directory)
+        self.assertEqual(candles[0][1], 10_000_000_000)  # Original open price of 100.
 
 
 if __name__ == "__main__":
