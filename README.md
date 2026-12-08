@@ -196,6 +196,16 @@ To open the latest data in a generic SQLite tool or copy a standalone snapshot f
 
 Pass an ISO UTC date to the inspector to print its candles. To inspect an earlier version of that date still in the snapshot, also pass its archive SHA-256 from the catalog. The minute is measured from midnight UTC, timestamps are Unix microseconds, and prices and BTC volume use integer units of `10⁻⁸`. The open price is the first trade price. For a reproducible import, pass `--end-date YYYY-MM-DD`. To use previously downloaded archives and their `.CHECKSUM` files, pass `--archives DIRECTORY` as well. [Binance Vision archive format and checksums](https://github.com/binance/binance-public-data#data-information)
 
+## Test the BTC/USDT practice simulator
+
+The history build also produces the `historical_practice` C++ library. It uses native 128-bit integer arithmetic with GCC or Clang on 64-bit targets that support `__int128`. Pass a day from `HistoricalMarketStore::loadDay()` to the session to pin its candles and dataset version. Each session starts with 10,000 virtual USDT. The default exercise uses a 0.00001 BTC order increment and a 5 USDT minimum order value. Fills apply a 0.10% fee to the asset received, in BTC for buys and USDT for sells.
+
+Use the history build above to run the simulator tests and the offline importer checks.
+
+```powershell
+ctest --test-dir build/history --output-on-failure -R 'HistoricalPracticeTest|historical_market_import'
+```
+
 ## Benchmark the engine
 
 ```powershell

@@ -32,7 +32,7 @@ if(TRADING_LAB_BUILD_BENCHMARK)
     target_link_libraries(order_benchmark PRIVATE matching_engine)
 endif()
 
-option(TRADING_LAB_BUILD_HISTORY "Build the historical market data reader and inspector" OFF)
+option(TRADING_LAB_BUILD_HISTORY "Build the historical market data reader, inspector, and practice simulator" OFF)
 if(TRADING_LAB_BUILD_HISTORY)
     find_package(SQLite3 3.37 REQUIRED)
     if(NOT TARGET SQLite3::SQLite3)
@@ -45,7 +45,14 @@ if(TRADING_LAB_BUILD_HISTORY)
     add_executable(history_inspect tools/inspect_market_history.cpp)
     target_link_libraries(history_inspect PRIVATE historical_market_store)
 
+    add_library(historical_practice src/HistoricalPracticeSession.cpp)
+    target_include_directories(historical_practice PUBLIC src)
+
     if(BUILD_TESTING)
+        add_executable(historical_practice_tests test/test_historical_practice.cpp)
+        target_link_libraries(historical_practice_tests PRIVATE historical_practice GTest::gtest_main)
+        gtest_discover_tests(historical_practice_tests)
+
         find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
         add_test(NAME historical_market_import
             COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/test/test_market_history.py"
